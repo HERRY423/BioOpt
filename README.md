@@ -46,6 +46,9 @@ so we can continue to do this in the future.
 
 Developed at the [Programmable Genomics Laboratory](https://programmable-genomics.github.io) @ UMass Chan Medical School.
 
+Everything below this is Claude-generated and human-reviewed. It is verbose, but
+also comprehensive documentation of a non-trivial tool.
+
 ## Requirements
 
 - Claude Code. The skill spawns subagents and asks you questions, so it needs
