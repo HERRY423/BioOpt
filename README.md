@@ -6,9 +6,8 @@
 [[Example Dashboard](https://claude.ai/artifact/724GcNKDAktnrgNkGxwh2f)] [[Glossay-Annotated Dashboard](https://claude.ai/artifact/S1nrSF1CSE3KLpZBEDxomB)]
 
 Historically, the task of improving software has been performed by humans who knew
-too much about how computers worked. As punishment for learning too much about how 
-computers worked, the computers become better than us at this task (and soon 
-everything).
+too much about how computers worked. As punishment knowing too much about them, 
+the computers become better than us at this task (and soon everything).
 
 Auto-optimization is the process by which agents iteratively find improvements
 to a codebase which optimize a given performance measure (or set of such measures).
