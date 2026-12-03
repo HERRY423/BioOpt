@@ -3,6 +3,8 @@
 [![CI](https://github.com/jmschrei/auto-optimize/actions/workflows/ci.yml/badge.svg)](https://github.com/jmschrei/auto-optimize/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+> **Codex on Windows.** This fork includes a native Windows Codex skill for benchmark-driven optimization, correctness checks, and paired validation. See the [installation and usage guide](docs/codex-windows.md).
+
 [[Example Dashboard](https://claude.ai/artifact/724GcNKDAktnrgNkGxwh2f)] [[Glossay-Annotated Dashboard](https://claude.ai/artifact/S1nrSF1CSE3KLpZBEDxomB)]
 
 Historically, the task of improving software has been performed by humans who knew

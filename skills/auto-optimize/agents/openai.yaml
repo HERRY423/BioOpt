@@ -1,0 +1,5 @@
+interface:
+  display_name: "Auto Optimize"
+  short_description: "Optimize code with reproducible benchmarks and checks"
+  default_prompt: "Use $auto-optimize to profile a bottleneck, test bounded changes, and report paired benchmark results."
+

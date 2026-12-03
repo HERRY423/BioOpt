@@ -1,0 +1,18 @@
+---
+name: auto-optimize
+description: Optimize software runtime, peak memory, throughput, or output size with reproducible benchmarks, correctness gates, and isolated Git worktrees. Use to start, resume, inspect, or deliver a bounded optimization search in Codex on Windows or a compatible Unix host.
+---
+
+# Auto Optimize for Codex
+
+Adapted from [Jacob Schreiber's auto-optimize](https://github.com/jmschrei/auto-optimize).
+Use the bundled Python 3.11+ runner and Git. Resolve this skill directory and use the absolute path to scripts/autoopt.py. Read [runner details and examples](references/runner.md) for commands, advanced configuration and delivery.
+
+1. **Set up.** Identify one workload, measurable objective and direction, output equivalence, dependency and hardware constraints, and budget. Use four trials and five seeded repetitions when unspecified. Ask only for decisions that affect semantics or permissions. Put drivers and fixtures outside the source tree; pass a committed repository or standalone source files. Record baseline commit, environment, fixture provenance, seed behavior and accepted tolerances.
+2. **Prove the measurement.** Keep an immutable reference or expected outputs outside the candidate, and prove the gate passes A0 and fails an intentionally wrong output. Profile A0; time the work rather than start-up unless latency is the objective. Use optional independent tests, cold-start or memory observers, or a held-out driver when relevant. Freeze drivers and fixtures using the config file list. Record baseline and review variability before searching. Keep heavy work off the benchmark device while it measures.
+3. **Search.** Mine concrete optimization ideas from the profile, log them, and select one idea per trial. Use Codex subagents for independent setup review, idea generation, candidate implementation and final review when the session permits delegation. Give an implementation agent only one active worktree, its parent ID, idea, gates, budget and file scope. The main session owns the state, commits, scoring and decisions. Use one writer and one benchmark at a time. Perform these roles in the main session when delegation is unavailable. Preserve behavior and measure with the same working conditions and interpreter. Record failed ideas, discoveries, and any observed usage; leave unavailable token counts unknown.
+4. **Evaluate.** Start one candidate, edit the indicated worktree, verify its diff and create exactly one child commit. Score it; keep only gate-passing improvements beyond noise and minimum gain. Use fresh held-out inputs when available. Finish with alternating paired A0–winner measurements. Read `paired.confirmed` and inspect pair sizes, directions, variation and observations before claiming an improvement. Use the report and dashboard to explain trade-offs. A review finding can block delivery even after a statistically favorable comparison.
+5. **Deliver.** Prefer a patch plus the run evidence unless the user requests application or publishing. Preview the exact files, branch or GitHub drafts. Use the reviewed delivery digest for local write operations. Only use Codex's GitHub tools or authenticated GitHub CLI to publish the specifically authorized commits, PR or issue. Keep test changes distinct from the optimization when the user requests separate delivery. Preview any worktree cleanup and apply it only on explicit authorization.
+
+Use `status` to find the active trial, and `table`, `show`, `path` and `dashboard` to inspect the evidence. Resume incomplete runs from saved state. Use `reopen` with a reason for finished runs, adjust the budget explicitly if needed, and run a fresh paired comparison before delivery.
+

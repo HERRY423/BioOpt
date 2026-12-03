@@ -1,0 +1,359 @@
+
+"""Configuration, run lifecycle and Codex usage records."""
+import csv
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def numbers(value, minimum):
+    return type(value) in (int, float) and math.isfinite(value) and value >= minimum
+
+
+def arguments(value):
+    return isinstance(value, list) and bool(value) and all(isinstance(x, str) and x for x in value)
+
+
+def validate(spec, error):
+    observers = spec.setdefault("observe", [])
+    if (not isinstance(observers, list)
+            or not all(isinstance(name, str) and name.strip() for name in observers)
+            or len(set(observers)) != len(observers) or spec["metric"] in observers):
+        raise error("observe must contain unique metric names distinct from the objective")
+    checks = spec.setdefault("checks", {})
+    if (not isinstance(checks, dict)
+            or not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) and arguments(argv)
+                       for name, argv in checks.items())):
+        raise error("checks must map simple names to executable argument arrays")
+    for name in ("profile", "launcher", "heldout"):
+        if name in spec and not arguments(spec[name]):
+            raise error(f"{name} must be a nonempty executable argument array")
+    for name in ("max_hours", "max_stages"):
+        if name in spec:
+            validate_setting(name, spec[name], error)
+    for key in ("gate_each_seed", "monitor_gpu"):
+        if type(spec.setdefault(key, False)) is not bool:
+            raise error(f"{key} must be a boolean")
+
+
+LIMITS = {"max_trials", "max_hours", "max_stages", "timeout_seconds", "min_gain_pct", "noise_multiplier"}
+
+
+def settings(spec):
+    return {key: value for key, value in spec.items() if key in LIMITS | {"metric", "direction", "observe"}}
+
+
+def validate_setting(key, value, error):
+    if key in {"max_stages", "max_trials"}:
+        valid = type(value) is int and value >= 1
+    elif key == "max_hours":
+        valid = numbers(value, 0) and value > 0
+    else:
+        valid = numbers(value, 1 if key == "timeout_seconds" else 0)
+    if not valid:
+        raise error(f"Invalid value for {key}: {value}")
+
+
+def check_budget(state, spec, error):
+    if len(state["trials"]) >= spec["max_trials"]:
+        raise error("The trial budget has been reached.")
+    if state.get("stage", 1) > spec.get("max_stages", math.inf):
+        raise error("The number of idea stages has exceeded its budget.")
+    elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(state["created_at"])
+    if elapsed.total_seconds() >= spec.get("max_hours", math.inf) * 3600:
+        raise error("The elapsed-hour budget has been reached.")
+
+
+def sign_test(positive, negative):
+    total = positive + negative
+    tail = sum(math.comb(total, k) for k in range(min(positive, negative) + 1))
+    return min(1.0, 2 * tail / 2**total)
+
+
+def assess(rows, spec):
+    baseline = statistics.median(row["baseline"] for row in rows)
+    winner = statistics.median(row["winner"] for row in rows)
+    sign = 1 if spec["direction"] == "min" else -1
+    gains = [sign * (row["baseline"] - row["winner"]) for row in rows]
+    positive = sum(gain > 0 for gain in gains)
+    negative = sum(gain < 0 for gain in gains)
+    minimum = abs(baseline) * spec["min_gain_pct"] / 100
+    median_gain = statistics.median(gains)
+    return {
+        "runs": rows,
+        "baseline_median": baseline,
+        "winner_median": winner,
+        "median_paired_gain": median_gain,
+        "pairs_favoring_winner": positive,
+        "p_value": sign_test(positive, negative),
+        "minimum_gain": minimum,
+        "confirmed": bool(median_gain > 0 and median_gain >= minimum
+                          and sign * (baseline - winner) >= minimum and positive > len(rows) / 2),
+        "observed": {
+            name: {label: statistics.median(row["observed"][label][name] for row in rows)
+                   for label in ("baseline", "winner")}
+            for name in spec["observe"]
+        },
+    }
+
+
+def snapshot(paths, run, frozen, git, git_text, digest, error):
+    files = {}
+    seen = set()
+    for raw in paths:
+        path = Path(raw).absolute()
+        if path.is_symlink() or not path.is_file():
+            raise error(f"Pass a regular standalone file: {path}")
+        path = path.resolve()
+        key = path.name.casefold()
+        if key in seen or key == ".git" or path.is_relative_to(run):
+            raise error(f"Use unique filenames outside the run: {path}")
+        if str(path) in frozen:
+            raise error(f"Keep the implementation separate from frozen benchmark files: {path}")
+        seen.add(key)
+        files[path.name] = path
+    hashes = {name: digest(path) for name, path in files.items()}
+    run.mkdir(parents=True)
+    store = run / "repo"
+    git(run, "init", "--quiet", "--initial-branch=autoopt-base", str(store))
+    for name, path in files.items():
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != hashes[name]:
+            raise error(f"Source changed during initialization: {path}")
+        (store / name).write_bytes(content)
+    git(store, "-c", "core.autocrlf=false", "add", "--", *files)
+    git(store, "-c", "user.name=Auto Optimize", "-c", "user.email=auto-optimize@local.invalid",
+        "commit", "--quiet", "--no-gpg-sign", "-m", "Snapshot standalone inputs")
+    baseline = git_text(store, "rev-parse", "HEAD")
+    return {"files": {name: str(path) for name, path in files.items()}, "sha256": hashes}, baseline
+
+
+def register(sub):
+    doctor_cmd = sub.add_parser("doctor", help="Check executables and optional NVIDIA monitoring")
+    doctor_cmd.add_argument("--gpu", action="store_true", help="Query NVIDIA hardware and utilization")
+    config = sub.add_parser("config", help="Show or revise administrative settings")
+    config.add_argument("--set", action="append", metavar="KEY=VALUE")
+    config.add_argument("--reason")
+    reopen = sub.add_parser("reopen", help="Resume trial search from an ended run")
+    reopen.add_argument("--reason", required=True)
+    idea = sub.add_parser("idea", help="Record an idea or start a new stage")
+    idea.add_argument("text")
+    idea.add_argument("--category", default="")
+    idea.add_argument("--notes", default="")
+    idea.add_argument("--next-stage", action="store_true")
+    note = sub.add_parser("note", help="Record an observation, finding or review")
+    note.add_argument("text")
+    note.add_argument("--kind", choices=["finding", "review", "bug", "measurement"], default="finding")
+    note.add_argument("--id")
+    tokens = sub.add_parser("tokens", help="Report or record observed Codex usage")
+    tokens.add_argument("--record", metavar="PHASE")
+    tokens.add_argument("--model")
+    tokens.add_argument("--from-jsonl", metavar="CODEX_EVENTS")
+    tokens.add_argument("--input", type=int)
+    tokens.add_argument("--cached-input", type=int)
+    tokens.add_argument("--output", type=int)
+    restore = sub.add_parser("restore", help="Return or reconstruct a trial worktree")
+    restore.add_argument("--id", required=True)
+    prune = sub.add_parser("prune", help="Preview or remove clean, rejected worktrees")
+    prune.add_argument("--yes", action="store_true")
+
+
+def gpu_snapshot(executable):
+    if not executable:
+        return "nvidia-smi is unavailable"
+    try:
+        process = subprocess.run(
+            [executable, "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, errors="replace", timeout=10, check=False,
+        )
+        if process.returncode:
+            return process.stderr.strip() or f"nvidia-smi exited {process.returncode}"
+        rows = []
+        for cells in csv.reader(process.stdout.splitlines(), skipinitialspace=True):
+            index, name, utilization, used, total = cells
+            rows.append({
+                "index": int(index), "name": name,
+                "utilization_pct": float(utilization) if utilization.strip().isdigit() else None,
+                "memory_used_mib": float(used) if used.strip().isdigit() else None,
+                "memory_total_mib": float(total) if total.strip().isdigit() else None,
+            })
+        return rows
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return str(exc)
+
+
+def hardware(phase, with_gpu):
+    return {
+        "phase": phase, "time": now(), "platform": sys.platform, "cpu_count": os.cpu_count(),
+        "gpu": gpu_snapshot(shutil.which("nvidia-smi")) if with_gpu else "GPU monitoring was not requested",
+    }
+
+
+def doctor(args):
+    tools = {name: shutil.which(name) for name in ("git", "gh", "codex", "nvidia-smi")}
+    result = {"platform": sys.platform, "python": sys.version.split()[0], "programs": tools,
+              "ready": sys.platform in {"win32", "linux", "darwin"} and sys.version_info >= (3, 11) and bool(tools["git"])}
+    if args.gpu:
+        result["gpu"] = gpu_snapshot(tools["nvidia-smi"])
+    print(json.dumps(result, indent=2))
+    if not result["ready"]:
+        sys.exit(1)
+
+
+def manage(args, run, state, spec, error):
+    if args.action == "config":
+        if not args.set:
+            print(json.dumps(settings(spec), indent=2))
+            return False
+        if not args.reason or state["active"]:
+            raise error("Supply --reason and score or discard any active trial before changing settings.")
+        revised = {}
+        for change in args.set:
+            key, sep, raw = change.partition("=")
+            if not sep or key not in LIMITS:
+                raise error(f"Change only administrative settings: {', '.join(sorted(LIMITS))}")
+            value = json.loads(raw)
+            validate_setting(key, value, error)
+            revised[key] = value
+        before = {key: spec.get(key) for key in revised}
+        state.setdefault("overrides", {}).update(revised)
+        spec.update(revised)
+        event = {"before": before, "after": revised}
+    else:
+        if not state["finished"]:
+            raise error("The search is already open.")
+        reports = run / "previous-finishes" / str(len(state.get("finish_history", [])) + 1)
+        reports.mkdir(parents=True, exist_ok=True)
+        for name in ("final", "ended.md", "ended.json", "winner.patch", "candidate.patch"):
+            path = run / name
+            if path.exists():
+                path.rename(reports / name)
+        state.setdefault("finish_history", []).append({
+            "winner": state["winner"], "paired": state.pop("paired", None),
+            "heldout": state.pop("heldout", None),
+            "finished_at": state.pop("finished_at", None), "files": str(reports.relative_to(run)),
+        })
+        state["finished"] = False
+        event = {}
+    state.setdefault("changes", []).append({"action": args.action, "reason": args.reason, "time": now(), **event})
+    return True
+
+
+def get_entry(state, identifier, error):
+    for item in (state["baseline"], *state["trials"]):
+        if item["id"] == identifier:
+            return item
+    raise error(f"Unknown completed trial: {identifier}")
+
+
+def record_usage(args, state, error):
+    usage = state.get("usage", [])
+    mapping = {"input": "input_tokens", "cached_input": "cached_input_tokens", "output": "output_tokens"}
+    if not args.record:
+        if args.from_jsonl or args.model or any(getattr(args, key) is not None for key in mapping):
+            raise error("Use --record PHASE to record token usage.")
+        totals = {key: sum(item[key] for item in usage if item[key] is not None)
+                  if any(item[key] is not None for item in usage) else None for key in mapping}
+        print(json.dumps({"totals_for_available_records": totals, "records": usage}, indent=2))
+        return False
+
+    counts = {key: getattr(args, key) for key in mapping}
+    incoming = {}
+    if args.from_jsonl:
+        if any(value is not None for value in counts.values()):
+            raise error("Use manual counts or --from-jsonl in one usage record.")
+        source = Path(args.from_jsonl)
+        pending = {key: [] for key in mapping}
+        with source.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if any(item.get("sha256") == digest for item in usage):
+                raise error("This exact Codex event log has already been imported.")
+            stream.seek(0)
+            for number, line in enumerate(stream, 1):
+                line = line.decode("utf-8-sig" if number == 1 else "utf-8")
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                if isinstance(event, dict) and event.get("type") == "turn.completed":
+                    entry = event.get("usage") or {}
+                    for key, field in mapping.items():
+                        value = entry.get(field)
+                        if value is not None and (type(value) is not int or value < 0):
+                            raise error(f"Invalid token count on JSONL line {number}: {field}")
+                        pending[key].append(value)
+        if not pending["input"]:
+            raise error("The file has no Codex turn.completed events.")
+        counts = {key: sum(values) if all(value is not None for value in values) else None
+                  for key, values in pending.items()}
+        incoming = {"sha256": digest, "completed_turns": len(pending["input"])}
+    if any(value is not None and value < 0 for value in counts.values()):
+        raise error("Token counts must be nonnegative.")
+    if counts["input"] is not None and counts["cached_input"] is not None and counts["cached_input"] > counts["input"]:
+        raise error("Cached input must be a subset of input.")
+    state.setdefault("usage", []).append({"phase": args.record, "model": args.model, "time": now(), **counts, **incoming})
+    return True
+
+
+def record(args, run, state, git, git_text, require_clean, error):
+    action = args.action
+    if action == "idea":
+        if state["finished"] or state["active"]:
+            raise error("Open the run and finish any active trial before changing the idea log.")
+        stage = state.get("stage", 1)
+        if args.next_stage:
+            stage += 1
+        if stage > state.get("settings", {}).get("max_stages", math.inf):
+            raise error("The idea stage budget has been reached.")
+        state["stage"] = stage
+        state.setdefault("ideas", []).append({
+            "idea": args.text, "category": args.category, "notes": args.notes, "stage": stage, "time": now(),
+        })
+    elif action == "note":
+        if args.id and (state["active"] or {}).get("id") != args.id:
+            get_entry(state, args.id, error)
+        state.setdefault("notes", []).append({"kind": args.kind, "id": args.id, "text": args.text, "time": now()})
+    elif action == "tokens":
+        return record_usage(args, state, error)
+    elif action == "restore":
+        entry = get_entry(state, args.id, error)
+        if not entry.get("commit"):
+            raise error("This trial has no saved commit.")
+        tree = run / entry["id"]
+        if not tree.exists():
+            git(run / "repo", "worktree", "add", "--detach", str(tree), entry["commit"])
+        require_clean(tree, entry["commit"])
+        print(str(tree))
+        return False
+    else:
+        candidates = []
+        for item in state["trials"]:
+            tree = run / item["id"]
+            if item.get("kept") or not item.get("commit") or not tree.is_dir() or tree.resolve() != tree:
+                continue
+            try:
+                require_clean(tree, item["commit"])
+            except error:
+                continue
+            candidates.append(item)
+        if args.yes:
+            for item in candidates:
+                tree = run / item["id"]
+                git(run / "repo", "update-ref", f"refs/autoopt/trials/{item['id']}", item["commit"])
+                git(run / "repo", "worktree", "remove", str(tree))
+        print(json.dumps({"applied": args.yes, "worktrees": [item["id"] for item in candidates]}, indent=2))
+        return False
+    return True
+
