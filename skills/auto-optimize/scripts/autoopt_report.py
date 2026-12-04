@@ -333,7 +333,7 @@ def final_markdown(run, state, rows, settings):
             lines.extend(["", f"### {md(row['id'])} observers", ""])
             lines.extend(markdown_records(row["observed"]))
     for key, title in (("ideas", "Ideas"), ("notes", "Run notes"), ("changes", "Run changes"),
-                       ("usage", "Recorded Codex usage")):
+                       ("usage", "Recorded agent usage")):
         if state.get(key):
             lines.extend(["", "## " + title, ""])
             lines.extend(markdown_records(state[key]))
@@ -970,7 +970,7 @@ function extraPanels() {
   pairedPanel("heldout", "Held-out validation", data.heldout);
   hardwarePanel(data.hardware);
   for (const [key, title] of Object.entries({
-    ideas: "Ideas", notes: "Run notes", changes: "Run changes", usage: "Recorded Codex usage",
+    ideas: "Ideas", notes: "Run notes", changes: "Run changes", usage: "Recorded agent usage",
   })) {
     const panel = byId(key);
     const values = data[key];

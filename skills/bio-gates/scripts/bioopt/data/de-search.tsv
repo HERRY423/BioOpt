@@ -1,0 +1,5 @@
+gene	log2FC	padj	group
+G001	0	1	control
+G002	-1.25	0.01	case
+G003	0.125	1e-6	case
+G004	2.5	NA	case

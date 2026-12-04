@@ -1,4 +1,4 @@
-"""Benchmark and worktree runner for the Codex auto-optimize skill."""
+"""Portable benchmark and worktree runner for the auto-optimize skill."""
 
 import argparse
 import hashlib
@@ -97,7 +97,7 @@ def read_config(path):
     required = {"benchmark", "gate", "metric", "files", "seeds"}
     optional = {"direction", "min_gain_pct", "noise_multiplier", "timeout_seconds", "max_trials",
                 "observe", "checks", "profile", "launcher", "max_hours", "max_stages", "gate_each_seed",
-                "heldout", "monitor_gpu"}
+                "heldout", "heldout_gate", "monitor_gpu"}
     if not isinstance(spec, dict) or not required <= spec.keys() or spec.keys() - required - optional:
         raise RunError("Invalid config keys. Use the schema in SKILL.md.")
     for key in ("benchmark", "gate"):
@@ -165,6 +165,7 @@ def invoke(stage, config, spec, tree, seed, log, arguments=None):
         "AUTOOPT_SEED": str(seed),
         "AUTOOPT_TREE": str(tree),
         "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONIOENCODING": "utf-8",
     }
     try:
         result = subprocess.run(
@@ -292,6 +293,10 @@ def init(args, run):
         bundle = run / "source.bundle"
         git(source, "bundle", "create", str(bundle), "HEAD")
         git(run, "init", "--quiet", f"--object-format={object_format}", str(store))
+        # The bundle includes .gitattributes but excludes repository-local checkout settings.
+        for key, default in (("core.autocrlf", "false"), ("core.eol", "native")):
+            value = git_text(source, "config", "--default", default, "--get", key)
+            git(store, "config", key, value)
         baseline, bundled_ref = git_text(store, "bundle", "unbundle", str(bundle)).split()
         if bundled_ref != "HEAD":
             raise RunError("The source bundle did not contain the expected HEAD.")
@@ -384,7 +389,7 @@ def mutate(args, run, state, config, spec):
         rows = pair(run, config, spec, baseline, winner)
         state["paired"] = control.assess(rows, spec)
         if "heldout" in spec:
-            heldout_spec = {**spec, "benchmark": spec["heldout"]}
+            heldout_spec = {**spec, "benchmark": spec["heldout"], "gate": spec.get("heldout_gate", spec["gate"])}
             holdout_rows = pair(run, config, heldout_spec, baseline, winner, "heldout")
             state["heldout"] = control.assess(holdout_rows, spec)
         if "profile" in spec:

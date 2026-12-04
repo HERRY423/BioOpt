@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.3.0]
+
+- Add the `model-optimize` skill and `bioopt model` commands for grouped data splits, seeded PyTorch model selection, deployment predictions and one-shot test evaluation.
+- Compare sample-keyed tensors exactly or apply a declared bound on per-output AUROC or Pearson loss. Measure FP32/BF16 inference profiles and keep the fastest gate-passing policy.
+- Add a pinned mouse cortex proteomics dataset and a runnable study with independent animals as the evaluation unit. [Model example](examples/model-optimize/README.md)
+
+## [1.2.0]
+
+- Add the `bio-gates` client skill and `bioopt` command for keyed tables, AnnData, normalized VCF, planted-fault proofs and SHA-256-verified benchmark fixtures. [Gate guide](skills/bio-gates/references/gates.md)
+- Add an independent final correctness gate for the portable runner's held-out benchmark. [Runnable table example](examples/bio-gates/README.md)
+
+## [1.1.0]
+
+- Install and inspect the portable skill for Codex, Antigravity or Claude Code on Windows, Ubuntu and macOS with `--client`. Claude Code on Linux continues to default to `auto-optimize-code`. [Client guide](docs/clients.md)
+- Load the fork through the Codex, Antigravity and Claude Code plugin manifests. Existing Windows portable runs and Linux Claude Code runs keep their respective state formats.
+- Preserve standalone file contents and Unix executable modes in benchmark worktrees. Repository runs use the source's Git line-ending settings.
+- Count Linux benchmark workers on kernels that expose parent process IDs and omit per-thread child lists.
+
 ## [1.0.0]
 
 The first release: `auto-optimize-code`, a Claude Code skill that searches

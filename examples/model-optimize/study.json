@@ -1,0 +1,17 @@
+{
+  "task": "binary",
+  "unit": "group",
+  "target": "trisomy",
+  "features": ["DYRK1A_N", "ITSN1_N", "BDNF_N", "NR1_N", "NR2A_N", "pAKT_N", "pBRAF_N", "pCAMKII_N", "pCREB_N", "pELK_N", "pERK_N", "pJNK_N"],
+  "seeds": [11, 23, 37],
+  "epochs": 40,
+  "patience": 8,
+  "threads": 1,
+  "bootstrap_repeats": 1000,
+  "candidates": [
+    {"name": "mlp-16", "hidden": [16], "lr": 0.003, "batch_size": 64},
+    {"name": "mlp-32-8", "hidden": [32, 8], "lr": 0.003, "batch_size": 64},
+    {"name": "mlp-32-16", "hidden": [32, 16], "lr": 0.001, "batch_size": 32}
+  ],
+  "inference": {"device": "cpu", "batch_sizes": [32, 1, 128], "precisions": ["fp32", "bf16"], "warmup": 2, "repeats": 7}
+}

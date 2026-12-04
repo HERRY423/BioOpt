@@ -1,0 +1,11 @@
+{
+  "name": "bioopt",
+  "version": "1.3.0",
+  "description": "Optimize code, compare biological outputs and evaluate deep learning models with group-disjoint data.",
+  "license": "MIT",
+  "skills": ["./skills/auto-optimize", "./skills/bio-gates", "./skills/model-optimize"],
+  "interface": {
+    "displayName": "BioOpt",
+    "shortDescription": "Benchmark code and evaluate biological models on independent groups"
+  }
+}

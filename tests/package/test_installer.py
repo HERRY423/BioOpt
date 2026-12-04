@@ -41,6 +41,7 @@ def home(tmp_path, monkeypatch):
 
 	config = tmp_path / 'config'
 	monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+	monkeypatch.setenv('USERPROFILE', str(tmp_path / 'home'))
 	monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(config))
 	monkeypatch.setenv('CLAUDE_CODE_PLUGIN_CACHE_DIR', str(tmp_path /
 		'plugins'))
@@ -49,6 +50,20 @@ def home(tmp_path, monkeypatch):
 	monkeypatch.chdir(project)
 
 	return tmp_path
+
+
+@pytest.fixture
+def directory_links(tmp_path):
+	"""Windows may require Developer Mode or a privilege to create directory links."""
+	if os.name == 'nt':
+		probe = tmp_path / 'link-permission'
+		try:
+			os.symlink(tmp_path / 'unused-target', probe, target_is_directory=True)
+		except OSError as error:
+			if error.winerror == 1314:
+				pytest.skip('this Windows account cannot create directory symlinks')
+			raise
+		os.unlink(probe)
 
 
 def test_bundled_skills_are_found_in_the_checkout():
@@ -137,7 +152,7 @@ def test_a_folder_it_did_not_create_needs_force(tmp_path):
 	assert (theirs / 'SKILL.md').exists()
 
 
-def test_symlink_points_at_the_source_and_is_replaced_in_place(tmp_path):
+def test_symlink_points_at_the_source_and_is_replaced_in_place(tmp_path, directory_links):
 	source = make_skill(str(tmp_path / 'src' / 'auto-optimize-code'))
 	skills = str(tmp_path / 's')
 	dest = cli.install_one('auto-optimize-code', source, skills, symlink=True)
@@ -153,7 +168,7 @@ def test_symlink_points_at_the_source_and_is_replaced_in_place(tmp_path):
 	assert os.path.isfile(os.path.join(dest, cli.MARKER))
 
 
-def test_a_symlink_to_another_skill_is_foreign(tmp_path):
+def test_a_symlink_to_another_skill_is_foreign(tmp_path, directory_links):
 	other = make_skill(str(tmp_path / 'other'), name='something-else')
 	source = make_skill(str(tmp_path / 'src' / 'auto-optimize-code'))
 	skills = tmp_path / 's'
@@ -164,7 +179,7 @@ def test_a_symlink_to_another_skill_is_foreign(tmp_path):
 		cli.install_one('auto-optimize-code', source, str(skills))
 
 
-def test_a_dangling_symlink_is_replaced_without_force(tmp_path):
+def test_a_dangling_symlink_is_replaced_without_force(tmp_path, directory_links):
 	source = make_skill(str(tmp_path / 'src' / 'auto-optimize-code'))
 	skills = tmp_path / 's'
 	skills.mkdir()
@@ -216,7 +231,7 @@ def test_uninstall_removes_only_what_it_installed(tmp_path):
 	assert not (skills / 'auto-optimize-code').exists()
 
 
-def test_installations_finds_user_project_and_plugin_copies(home):
+def test_installations_finds_user_project_and_plugin_copies(home, directory_links):
 	source = make_skill(str(home / 'src' / 'auto-optimize-code'))
 	cli.install_one('auto-optimize-code', source, str(home / 'config' /
 		'skills'))
@@ -238,7 +253,7 @@ def test_installations_finds_user_project_and_plugin_copies(home):
 	assert cli.duplicates(found) == ['auto-optimize-code']
 
 
-def test_installations_ignores_other_skills_and_stale_links(home):
+def test_installations_ignores_other_skills_and_stale_links(home, directory_links):
 	skills = home / 'config' / 'skills'
 	make_skill(str(skills / 'figure-aesthetics'), name='figure-aesthetics')
 	os.symlink(str(home / 'gone'), str(skills / 'auto-optimize-code'))
@@ -273,27 +288,29 @@ def test_doctor_passes_over_the_installers_own_environment(tmp_path,
 		monkeypatch):
 	tool = tmp_path / 'tool'
 	user = tmp_path / 'user'
-	for folder in (tool / 'bin', user):
+	bin_dir = 'Scripts' if os.name == 'nt' else 'bin'
+	command = 'python.exe' if os.name == 'nt' else 'python3'
+	for folder in (tool / bin_dir, user):
 		folder.mkdir(parents=True)
-	for folder in (tool / 'bin', user):
-		script = folder / 'python3'
+		script = folder / command
 		script.write_text('#!/bin/sh\n')
 		script.chmod(0o755)
 
 	monkeypatch.setattr(sys, 'prefix', str(tool))
 	monkeypatch.setattr(sys, 'base_prefix', str(tmp_path / 'base'))
 	monkeypatch.delenv('VIRTUAL_ENV', raising=False)
-	monkeypatch.setenv('PATH', os.pathsep.join([str(tool / 'bin'),
+	monkeypatch.setenv('PATH', os.pathsep.join([str(tool / bin_dir),
 		str(user)]))
-	assert cli.skill_python3() == str(user / 'python3')
+	assert cli.skill_python3(command) == str(user / command)
 
 	monkeypatch.setenv('VIRTUAL_ENV', str(tool))
-	assert cli.skill_python3() == str(tool / 'bin' / 'python3')
+	assert cli.skill_python3(command) == str(tool / bin_dir / command)
 
 
 def test_main_install_list_path_uninstall(home, capsys):
 	assert cli.main(['install']) == 0
-	installed = home / 'config' / 'skills' / 'auto-optimize-code'
+	name = cli.default_skill('claude')
+	installed = home / 'config' / 'skills' / name
 	assert (installed / 'SKILL.md').is_file()
 	assert not list(installed.rglob('test_*.py'))
 
@@ -305,15 +322,15 @@ def test_main_install_list_path_uninstall(home, capsys):
 
 	assert cli.main(['path', '--bundled']) == 0
 	assert os.path.samefile(capsys.readouterr().out.strip(), os.path.join(
-		ROOT, 'skills', 'auto-optimize-code'))
+		ROOT, 'skills', name))
 
-	assert cli.main(['uninstall', 'code']) == 0
+	assert cli.main(['uninstall']) == 0
 	assert not installed.exists()
 	assert cli.main(['path']) == 1
 
 
 def test_main_reports_a_refusal_as_one_line(home, capsys):
-	(home / 'config' / 'skills' / 'auto-optimize-code').mkdir(parents=True)
+	(home / 'config' / 'skills' / cli.default_skill('claude')).mkdir(parents=True)
 
 	assert cli.main(['install']) == 1
 	error = capsys.readouterr().err
@@ -326,14 +343,16 @@ def test_doctor_checks_the_python3_on_path(home, capsys):
 	code = cli.main(['doctor'])
 	out = capsys.readouterr().out
 
-	assert 'python3 3.9 or later on PATH' in out
+	name = cli.default_skill('claude')
+	requirement = 'python3 3.9' if name == cli.CLASSIC else 'Python 3.11'
+	assert requirement + ' or later on PATH' in out
 	assert 'installed skills: none' in out
 	assert code == 1
 
 	cli.main(['install'])
 	capsys.readouterr()
 	cli.main(['doctor'])
-	assert 'installed skills: auto-optimize-code (user, copy)' in \
+	assert 'installed skills: {} (user, copy)'.format(name) in \
 		capsys.readouterr().out
 
 

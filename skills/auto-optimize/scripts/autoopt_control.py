@@ -1,5 +1,5 @@
 
-"""Configuration, run lifecycle and Codex usage records."""
+"""Configuration, run lifecycle and usage records."""
 import csv
 import hashlib
 import json
@@ -37,9 +37,11 @@ def validate(spec, error):
             or not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) and arguments(argv)
                        for name, argv in checks.items())):
         raise error("checks must map simple names to executable argument arrays")
-    for name in ("profile", "launcher", "heldout"):
+    for name in ("profile", "launcher", "heldout", "heldout_gate"):
         if name in spec and not arguments(spec[name]):
             raise error(f"{name} must be a nonempty executable argument array")
+    if "heldout_gate" in spec and "heldout" not in spec:
+        raise error("heldout_gate requires a heldout benchmark")
     for name in ("max_hours", "max_stages"):
         if name in spec:
             validate_setting(name, spec[name], error)
@@ -128,12 +130,17 @@ def snapshot(paths, run, frozen, git, git_text, digest, error):
     run.mkdir(parents=True)
     store = run / "repo"
     git(run, "init", "--quiet", "--initial-branch=autoopt-base", str(store))
+    # Both indexing and subsequent worktree checkouts must preserve standalone bytes.
+    git(store, "config", "core.autocrlf", "false")
     for name, path in files.items():
         content = path.read_bytes()
         if hashlib.sha256(content).hexdigest() != hashes[name]:
             raise error(f"Source changed during initialization: {path}")
-        (store / name).write_bytes(content)
-    git(store, "-c", "core.autocrlf=false", "add", "--", *files)
+        target = store / name
+        target.write_bytes(content)
+        if os.name != "nt":
+            shutil.copymode(path, target)
+    git(store, "add", "--", *files)
     git(store, "-c", "user.name=Auto Optimize", "-c", "user.email=auto-optimize@local.invalid",
         "commit", "--quiet", "--no-gpg-sign", "-m", "Snapshot standalone inputs")
     baseline = git_text(store, "rev-parse", "HEAD")
@@ -157,7 +164,7 @@ def register(sub):
     note.add_argument("text")
     note.add_argument("--kind", choices=["finding", "review", "bug", "measurement"], default="finding")
     note.add_argument("--id")
-    tokens = sub.add_parser("tokens", help="Report or record observed Codex usage")
+    tokens = sub.add_parser("tokens", help="Report or record observed agent usage")
     tokens.add_argument("--record", metavar="PHASE")
     tokens.add_argument("--model")
     tokens.add_argument("--from-jsonl", metavar="CODEX_EVENTS")
@@ -203,7 +210,7 @@ def hardware(phase, with_gpu):
 
 
 def doctor(args):
-    tools = {name: shutil.which(name) for name in ("git", "gh", "codex", "nvidia-smi")}
+    tools = {name: shutil.which(name) for name in ("git", "gh", "codex", "agy", "claude", "nvidia-smi")}
     result = {"platform": sys.platform, "python": sys.version.split()[0], "programs": tools,
               "ready": sys.platform in {"win32", "linux", "darwin"} and sys.version_info >= (3, 11) and bool(tools["git"])}
     if args.gpu:

@@ -12,6 +12,10 @@ rules and the categories to use. A term you do not know is in
 
 ## Read first
 
+For a computational biology workload, consult the companion `bio-gates`
+skill's `references/ideas.yaml` for suggestions that match the measured bottleneck.
+Use the run's existing categories and record the output check attached to the idea.
+
 Your first turn reads your prompt, this file, `knowledge.md` and `ideas.md`
 together, as your prompt lists.
 

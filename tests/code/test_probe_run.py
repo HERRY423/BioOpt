@@ -12,6 +12,8 @@ import time
 import shutil
 import tempfile
 import subprocess
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The skill's scripts, which these tests import and run.
@@ -132,6 +134,19 @@ def main():
 	suite.check('a 2-second base is priced with no flag and no question',
 		not any('!' in line for line in lines) and 'setup --ask' not in
 		lines[-1] and '2.0 s' in lines[0], lines)
+
+	proc = Path(base) / 'proc-without-children'
+	(proc / 'self').mkdir(parents=True)
+	for pid, parent, state in ((10, 1, 'S'), (11, 10, 'R'), (12, 11, 'R'), (99, 1, 'R')):
+		process = proc / str(pid)
+		task = process / 'task' / str(pid)
+		task.mkdir(parents=True)
+		stat = '{} (name with ) parentheses) {} {}\n'.format(pid, state, parent)
+		(process / 'stat').write_text(stat)
+		(task / 'stat').write_text(stat)
+	with patch.object(autoopt, 'PROC', str(proc)):
+		suite.equal('without task/children only the sampled subtree counts',
+			autoopt.busy_threads(10), (2, 3))
 
 	found = {}
 	autoopt.run_shell("for i in 1 2 3; do python3 -c 'import time\nt = "

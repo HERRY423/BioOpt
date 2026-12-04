@@ -1,4 +1,4 @@
-"""Install, list, locate and check the auto-optimize Claude Code skills.
+"""Install, list, locate and check the skills for Claude Code, Codex or Antigravity.
 
 	auto-optimize install [SKILL ...] [--project [DIR] | -d DIR] [--symlink]
 	                      [-f]
@@ -7,13 +7,9 @@
 	auto-optimize path [SKILL] [--bundled]
 	auto-optimize doctor
 
-A skill is named in full (auto-optimize-code) or by the part after
-`auto-optimize-` (code). With no SKILL, install and uninstall act on every
-skill this package ships.
-
-Claude Code reads user skills from ~/.claude/skills/ ($CLAUDE_CONFIG_DIR/skills
-when that is set) and project skills from <project>/.claude/skills/. Nothing is
-installed on `pip install`; only `auto-optimize install` writes there.
+Choose a client with --client. The default is Claude Code. With no skill name,
+use auto-optimize-code on Linux for Claude Code and auto-optimize elsewhere.
+Only the install command copies a skill into a client's discovery directory.
 
 Standard library only, Python 3.9 or later.
 """
@@ -31,9 +27,9 @@ import subprocess
 from . import __version__
 
 PREFIX = 'auto-optimize-'
-# The single skill this repository held before 1.0.0, cloned by hand into a
-# skills folder. It answers the same requests as auto-optimize-code.
-LEGACY = 'auto-optimize'
+CLASSIC = 'auto-optimize-code'
+PORTABLE = 'auto-optimize'
+CLIENTS = ('claude', 'codex', 'antigravity')
 MARKER = '.install.json'
 PLUGIN_ID = 'auto-optimize@auto-optimize'
 PYTHON_FLOOR = (3, 9)
@@ -118,7 +114,7 @@ def choose(names, available):
 	chosen = []
 
 	for name in names:
-		full = name if name.startswith(PREFIX) else PREFIX + name
+		full = name if name in available or name.startswith(PREFIX) else PREFIX + name
 
 		if full not in available:
 			raise InstallError('no skill named {!r}; this package ships {}'
@@ -141,8 +137,25 @@ def config_dir():
 		os.path.expanduser('~'), '.claude')
 
 
-def user_skills_dir():
-	return os.path.join(config_dir(), 'skills')
+def default_skill(client):
+	return CLASSIC if client == 'claude' and sys.platform.startswith('linux') else PORTABLE
+
+
+def installed_default(client, found):
+	preferred = default_skill(client)
+	names = {item['name'] for item in found if not item.get('legacy')}
+	return PORTABLE if PORTABLE in names and preferred not in names else preferred
+
+
+def user_skills_dir(client='claude'):
+	if client == 'claude':
+		return os.path.join(config_dir(), 'skills')
+	base = '.agents' if client == 'codex' else os.path.join('.gemini', 'config')
+	return os.path.join(os.path.expanduser('~'), base, 'skills')
+
+
+def project_skills_dir(project, client):
+	return os.path.join(project, '.claude' if client == 'claude' else '.agents', 'skills')
 
 
 def target_dir(args):
@@ -152,10 +165,9 @@ def target_dir(args):
 		return os.path.abspath(os.path.expanduser(args.directory))
 
 	if args.project is not None:
-		return os.path.join(os.path.abspath(os.path.expanduser(args.project)),
-			'.claude', 'skills')
+		return project_skills_dir(os.path.abspath(os.path.expanduser(args.project)), args.client)
 
-	return user_skills_dir()
+	return user_skills_dir(args.client)
 
 
 def ownership(dest, name):
@@ -216,7 +228,7 @@ def install_one(name, source, skills_dir, symlink=False, force=False):
 
 	try:
 		if symlink:
-			os.symlink(os.path.realpath(source), staged)
+			os.symlink(os.path.realpath(source), staged, target_is_directory=True)
 		else:
 			shutil.copytree(source, staged, ignore=IGNORE)
 			with open(os.path.join(staged, MARKER), 'w') as handle:
@@ -274,24 +286,26 @@ def install(args):
 	skills = bundled_skills()
 	skills_dir = target_dir(args)
 
-	for name in choose(args.skills, skills):
+	for name in choose(args.skills or [default_skill(args.client)], skills):
 		dest = install_one(name, skills[name], skills_dir, args.symlink,
 			args.force)
 		print('installed {} {} at {}{}'.format(name, skill_version(
 			skills[name]) or '', dest, ' -> ' + os.path.realpath(dest)
 			if args.symlink else ''))
 
-	if duplicates(installations()):
-		print('note: a skill is installed more than once; `auto-optimize list` '
-			'shows where', file=sys.stderr)
+	if duplicates(installations(client=args.client)):
+		print('note: a skill is installed more than once; `auto-optimize list --client {}` '
+			'shows where'.format(args.client), file=sys.stderr)
 
 	return 0
 
 
 def uninstall(args):
 	skills_dir = target_dir(args)
-
-	for name in choose(args.skills, bundled_skills()):
+	skills = bundled_skills()
+	names = args.skills or [name for name in skills if ownership(
+		os.path.join(skills_dir, name), name)[0] in ('copy', 'link', 'stale')]
+	for name in choose(names or [default_skill(args.client)], skills):
 		removed = uninstall_one(name, skills_dir, args.force)
 		print('removed {}'.format(removed) if removed else
 			'{} is not installed in {}'.format(name, skills_dir))
@@ -300,25 +314,24 @@ def uninstall(args):
 
 
 ###
-# Finding every copy Claude Code would load
+# Finding installed skills
 ###
 
-def project_dirs(start=None):
-	"""`.claude/skills` in `start` and each parent up to the git repository's
-	top, the folders Claude Code reads project skills from."""
+def project_dirs(start=None, client='claude'):
+	"""Client skill directories from the current directory up to the repository root."""
 
-	start = os.path.abspath(start or os.getcwd())
+	start = os.path.realpath(start or os.getcwd())
 	top = subprocess.run(['git', '-C', start, 'rev-parse', '--show-toplevel'],
-		capture_output=True, text=True) if shutil.which('git') else None
-	top = os.path.abspath(top.stdout.strip()) if top and top.returncode == 0 \
+		capture_output=True, encoding='utf-8', errors='replace') if shutil.which('git') else None
+	top = os.path.realpath(top.stdout.strip()) if top and top.returncode == 0 \
 		else start
 
 	out, here = [], start
 
 	while True:
-		out.append(os.path.join(here, '.claude', 'skills'))
+		out.append(project_skills_dir(here, client))
 		parent = os.path.dirname(here)
-		if here == top or parent == here or not here.startswith(top):
+		if os.path.normcase(here) == os.path.normcase(top) or parent == here:
 			break
 		here = parent
 
@@ -349,14 +362,13 @@ def plugin_installs():
 		and entry.get('installPath')]
 
 
-def installations(start=None):
-	"""Every auto-optimize-* skill Claude Code would load from here: dicts
-	of name, version, scope, mode and path."""
+def installations(start=None, client='claude'):
+	"""Discover local skills for this client and Claude's recorded plugin installs."""
 
 	found, seen = [], set()
 	shipped = set(bundled_skills())
-	user = user_skills_dir()
-	places = [('user', user)] + [('project', d) for d in project_dirs(start)
+	user = user_skills_dir(client)
+	places = [('user', user)] + [('project', d) for d in project_dirs(start, client)
 		if os.path.abspath(d) != os.path.abspath(user)]
 
 	for scope, folder in places:
@@ -370,17 +382,20 @@ def installations(start=None):
 					'SKILL.md')):
 				continue
 
-			if name == LEGACY and frontmatter_name(path) == LEGACY:
+			if (name == PORTABLE and frontmatter_name(path) == PORTABLE
+					and not os.path.isfile(os.path.join(path, 'scripts', 'autoopt_control.py'))):
+				if client != 'claude':
+					continue
 				seen.add(path)
-				found.append({'name': LEGACY, 'version': None, 'scope': scope,
+				found.append({'name': name, 'version': None, 'scope': scope,
 					'mode': 'earlier copy (before 1.0.0)', 'path': path,
 					'legacy': True})
 				continue
 
 			# Another author's skill may share the prefix: only the shipped
 			# names, or a folder this installer wrote, are ours.
-			if not name.startswith(PREFIX) or (name not in shipped and
-					not os.path.exists(os.path.join(path, MARKER))):
+			if name not in shipped and not (name.startswith(PREFIX) and
+					os.path.exists(os.path.join(path, MARKER))):
 				continue
 
 			kind, _ = ownership(path, frontmatter_name(path) or name)
@@ -395,7 +410,7 @@ def installations(start=None):
 				'mode': {'copy': 'copy', 'link': 'symlink'}.get(kind,
 					'not installed by auto-optimize'), 'path': path})
 
-	for scope, root in plugin_installs():
+	for scope, root in (plugin_installs() if client == 'claude' else []):
 		folder = os.path.join(root, 'skills')
 
 		for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
@@ -415,7 +430,7 @@ def legacy_notes(found):
 	return ['\nnote: {} holds the auto-optimize skill from before 1.0.0, '
 		'named {}. Claude Code loads it beside auto-optimize-code, and the two '
 		'answer the same requests; remove that folder.'.format(item['path'],
-			LEGACY) for item in found if item.get('legacy')]
+			PORTABLE) for item in found if item.get('legacy')]
 
 
 def duplicates(found):
@@ -427,7 +442,7 @@ def duplicates(found):
 
 
 def list_command(args):
-	found = installations()
+	found = installations(client=args.client)
 
 	if not found:
 		print('no auto-optimize skill is installed for {}'.format(os.getcwd()))
@@ -446,36 +461,27 @@ def list_command(args):
 		print(note)
 
 	for name in duplicates(found):
-		print('\nnote: {} is installed more than once. Claude Code loads every '
-			'copy and their descriptions compete for the same requests; keep '
-			'one (`auto-optimize uninstall`, or `claude plugin uninstall {}`)'
-			.format(name, PLUGIN_ID))
+		print('\nnote: {} is installed more than once for {}.'.format(name, args.client))
 
 	return 0
 
 
 def path_command(args):
 	skills = bundled_skills()
-
-	if args.skill:
-		name = choose([args.skill], skills)[0]
-	elif len(skills) == 1:
-		name = next(iter(skills))
-	else:
-		raise InstallError('this package ships {}; name one'.format(
-			', '.join(skills)))
+	found = [] if args.bundled else installations(client=args.client)
+	name = choose([args.skill or installed_default(args.client, found)], skills)[0]
 
 	if args.bundled:
 		print(skills[name])
 		return 0
 
-	for item in installations():
-		if item['name'] == name:
+	for item in found:
+		if item['name'] == name and not item.get('legacy'):
 			print(item['path'])
 			return 0
 
-	print('{} is not installed; `auto-optimize install {}`'.format(name,
-		name[len(PREFIX):]), file=sys.stderr)
+	print('{} is not installed; `auto-optimize install --client {} {}`'.format(
+		name, args.client, name), file=sys.stderr)
 
 	return 1
 
@@ -496,27 +502,45 @@ def run(words):
 	return done.returncode, done.stdout.strip()
 
 
-def skill_python3():
-	"""The python3 the skill will run: the first on PATH, passing over this
-	installer's own environment when uvx, pipx or `uv run` put it first, since
-	Claude Code does not run with it."""
+def skill_python3(command='python3'):
+	"""Find a client-visible interpreter outside transient installer environments."""
 
-	own = os.path.realpath(os.path.join(sys.prefix, 'bin'))
+	own = os.path.normcase(os.path.realpath(os.path.join(sys.prefix,
+		'Scripts' if os.name == 'nt' else 'bin')))
 	active = os.environ.get('VIRTUAL_ENV')
 
 	if sys.prefix == sys.base_prefix or (active and os.path.realpath(active)
 			== os.path.realpath(sys.prefix)):
-		return shutil.which('python3')
+		return shutil.which(command)
 
 	path = os.pathsep.join(entry for entry in os.environ.get('PATH',
-		'').split(os.pathsep) if entry and os.path.realpath(entry) != own)
+		'').split(os.pathsep) if entry and os.path.normcase(os.path.realpath(entry)) != own)
 
-	return shutil.which('python3', path=path)
+	return shutil.which(command, path=path)
+
+
+def runtime_python(minimum, portable):
+	"""Return the first usable interpreter and its version, including the Windows launcher."""
+	commands = [('python3',)]
+	if portable:
+		commands = [('python',), ('py', '-3'), ('python3',)] if os.name == 'nt' else [
+			('python3',), ('python',)]
+	detected = ([], ())
+	for name, *options in commands:
+		executable = skill_python3(name)
+		if executable:
+			argv = [executable, *options]
+			code, out = run(argv + ['-c', 'import sys; print("%d.%d.%d" % sys.version_info[:3])'])
+			if code == 0 and re.fullmatch(r'\d+\.\d+\.\d+', out):
+				version = tuple(map(int, out.split('.')))
+				if version >= minimum:
+					return argv, version
+				detected = argv, version
+	return detected
 
 
 def doctor(args):
-	"""Check what the skill needs, in the python3 the skill runs (the one
-	on PATH, not this installer's), and every installed copy."""
+	"""Check the prerequisites for the selected client's actual runner."""
 
 	problems, lines = 0, []
 
@@ -526,28 +550,40 @@ def doctor(args):
 		lines.append('{:<9}{}'.format('ok' if ok else 'MISSING' if required
 			else 'optional', text))
 
-	report(sys.platform.startswith('linux'), 'Linux (this is {}); the '
-		'scripts read /proc and take file locks'.format(sys.platform))
+	found = installations(client=args.client)
+	name = choose([args.skill or installed_default(args.client, found)], bundled_skills())[0]
+	classic = name == CLASSIC
+	supported = sys.platform in ('linux', 'darwin', 'win32') if not classic else (
+		default_skill(args.client) == CLASSIC)
+	report(supported, '{} for {} on {}'.format(name, args.client, sys.platform))
+	minimum = (3, 11) if name == PORTABLE else PYTHON_FLOOR
+	python, version = runtime_python(minimum, not classic)
+	report(version >= minimum, '{} {} or later on PATH: {}'.format(
+		'python3' if classic else 'Python', '.'.join(map(str, minimum)),
+		'{} at {}'.format('.'.join(map(str, version)), ' '.join(python)) if version else 'not found'))
 
-	python3 = skill_python3()
-	code, out = run([python3, '-c', 'import sys; print("%d.%d.%d" % '
-		'sys.version_info[:3])']) if python3 else (None, '')
-	version = tuple(int(part) for part in out.split('.')) if code == 0 else ()
-	report(version >= PYTHON_FLOOR, 'python3 {} or later on PATH: {}'.format(
-		'.'.join(map(str, PYTHON_FLOOR)), '{} at {}'.format(out, python3)
-		if version else 'not found'))
-
-	for tool, why in (('git', 'every iteration is a git worktree'),
-			('tar', 'the checks export an iteration\'s tree')):
+	required = [] if name in ('bio-gates', 'model-optimize') else [('git', 'every iteration is a git worktree')]
+	if classic:
+		required.append(('tar', "the checks export an iteration's tree"))
+	for tool, why in required:
 		where = shutil.which(tool)
 		report(bool(where), '{} ({}): {}'.format(tool, why, where or
 			'not found'))
 
 	missing = []
 
-	if version:
+	if version and name == 'model-optimize':
+		for module, purpose in [('numpy', 'prediction comparisons'), ('torch', 'MLP training and inference')]:
+			code, _ = run(python + ['-c', 'import ' + module])
+			report(code == 0, '{} ({})'.format(module, purpose), required=False)
+	if version and name == 'bio-gates':
+		for module, purpose in [('anndata', 'AnnData comparisons'), ('pysam', 'VCF normalization when bcftools is absent')]:
+			code, _ = run(python + ['-c', 'import ' + module])
+			report(code == 0, '{} ({})'.format(module, purpose), required=False)
+		report(bool(shutil.which('bcftools')), 'bcftools (VCF normalization)', required=False)
+	if version and classic:
 		for module, package, why in OPTIONAL:
-			code, _ = run([python3, '-c', 'import importlib.util, sys; '
+			code, _ = run(python + ['-c', 'import importlib.util, sys; '
 				'sys.exit(importlib.util.find_spec({!r}) is None)'.format(
 				module)])
 			report(code == 0, '{} ({}){}'.format(module, why, '' if code == 0
@@ -555,20 +591,19 @@ def doctor(args):
 			if code != 0:
 				missing.append(package)
 
-	claude = shutil.which('claude')
-	report(bool(claude), 'Claude Code (`claude`): {}'.format(claude or
-		'not on PATH'), required=False)
+	client_cli = 'agy' if args.client == 'antigravity' else args.client
+	client_path = shutil.which(client_cli)
+	report(bool(client_path), '{} CLI: {}'.format(client_cli, client_path or 'not on PATH'), required=False)
 
-	found = installations()
 	current = [item for item in found if not item.get('legacy')]
-	report(bool(current), 'installed skills: {}'.format(', '.join(
+	report(any(item['name'] == name for item in current), 'installed skills: {}'.format(', '.join(
 		'{} ({}, {})'.format(item['name'], item['scope'], item['mode'])
-		for item in current) or 'none; `auto-optimize install`'))
+		for item in current) or 'none; `auto-optimize install --client {} {}`'.format(args.client, name)))
 
 	print('\n'.join(lines))
 
 	if missing:
-		print('\nfor the dashboard: {} -m pip install {}'.format(python3,
+		print('\nfor the dashboard: {} -m pip install {}'.format(' '.join(python),
 			' '.join(missing)))
 
 	for note in legacy_notes(found):
@@ -590,17 +625,21 @@ def parser():
 		formatter_class=argparse.RawDescriptionHelpFormatter)
 	top.add_argument('--version', action='version',
 		version='auto-optimize ' + __version__)
+	def client_option(sub):
+		sub.add_argument('--client', choices=CLIENTS, default=argparse.SUPPRESS,
+			help='client whose skills to manage (default: claude)')
+
+	client_option(top)
+	top.set_defaults(client='claude')
 	commands = top.add_subparsers(dest='command', metavar='COMMAND')
 	commands.required = True
 
 	def where(sub, verb):
 		group = sub.add_mutually_exclusive_group()
 		group.add_argument('--project', nargs='?', const='.', metavar='DIR',
-			help='{} the project skills folder, DIR/.claude/skills (DIR '
-			'defaults to the current directory)'.format(verb))
+			help='{} the project skills folder (DIR defaults to the current directory)'.format(verb))
 		group.add_argument('-d', '--directory', metavar='DIR',
-			help='{} DIR/<skill> instead of ~/.claude/skills/<skill>'.format(
-				verb))
+			help='{} DIR/<skill>'.format(verb))
 		sub.add_argument('-f', '--force', action='store_true',
 			help='replace or remove a folder this installer did not create')
 
@@ -619,8 +658,7 @@ def parser():
 	where(two, 'remove from')
 	two.set_defaults(func=uninstall)
 
-	three = commands.add_parser('list', help='every installed copy Claude '
-		'Code would load from here: user, project and plugin')
+	three = commands.add_parser('list', help='show installed skills for the selected client')
 	three.set_defaults(func=list_command)
 
 	four = commands.add_parser('path', help='the folder of an installed '
@@ -630,10 +668,12 @@ def parser():
 		'inside this package instead')
 	four.set_defaults(func=path_command)
 
-	five = commands.add_parser('doctor', help='check python3, git, tar, the '
-		'dashboard\'s optional modules and the installed copies')
+	five = commands.add_parser('doctor', help="check the selected runner's requirements and installation")
+	five.add_argument('skill', nargs='?', metavar='SKILL')
 	five.set_defaults(func=doctor)
 
+	for command in (one, two, three, four, five):
+		client_option(command)
 	return top
 
 
@@ -642,7 +682,7 @@ def main(argv=None):
 
 	try:
 		return args.func(args)
-	except InstallError as error:
+	except (InstallError, OSError) as error:
 		print('error: {}'.format(error), file=sys.stderr)
 		return 1
 

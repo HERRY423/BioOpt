@@ -1,0 +1,39 @@
+{
+  "de-search": {
+    "filename": "de-search.tsv",
+    "split": "search",
+    "origin": "BioOpt synthetic differential-expression table A",
+    "bundled": true,
+    "sha256": "22832cba5694e051ebc29db1b29ebfd85b1da9e00198a08c185988d8bbda14b8"
+  },
+  "de-holdout": {
+    "filename": "de-holdout.tsv",
+    "split": "holdout",
+    "origin": "BioOpt synthetic differential-expression table B with disjoint gene IDs",
+    "bundled": true,
+    "sha256": "9a274d0a9e60d188583fbf32df86c4f683faf2a250d36a375c1650572d6b4d83"
+  },
+  "mice-cortex": {
+    "filename": "cortex.csv",
+    "split": "unsplit",
+    "origin": "Higuera, Gardiner and Cios (2015), UCI Mice Protein Expression. 1080 measurements from 72 mice. CSV teaching mirror.",
+    "registry": "https://doi.org/10.24432/C50S3Z",
+    "license": "CC BY 4.0",
+    "sha256": "1d6722b089db85dccfcb84d62e7299dcffd17b41223c3da54321890b63fff7ad",
+    "urls": [
+      "https://raw.githubusercontent.com/marcel-goldschen-ohm/NEU-365P-385P-Spring-2024/5f2685fd567c6c9df6140f4578b1ebd682d7fb92/assignments/Data_Cortex_Nuclear.csv"
+    ]
+  },
+  "pbmc3k-raw": {
+    "filename": "pbmc3k_raw.h5ad",
+    "split": "unsplit",
+    "origin": "10x Genomics 3k PBMCs from a healthy donor, distributed by Scanpy (2700 cells, 32738 genes)",
+    "registry": "https://github.com/scverse/scanpy/blob/19e4da66038d117b0d2c1913ab124803dbf808ef/src/scanpy/datasets/registry.yaml",
+    "sha256": "89a96f1beaa2dd83a687666d3f19a4513ac27a2a2d12581fcd77afed7ea653a1",
+    "urls": [
+      "https://exampledata.scverse.org/scanpy/pbmc3k_raw.h5ad",
+      "https://falexwolf.de/data/pbmc3k_raw.h5ad",
+      "https://raw.githubusercontent.com/blackbox-genesis/nanotransfer/57296d9510b124aed7d4746102fb020872cc1822/data/pbmc3k_raw.h5ad"
+    ]
+  }
+}

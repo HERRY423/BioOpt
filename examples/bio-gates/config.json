@@ -1,0 +1,9 @@
+{
+  "metric": "bytes",
+  "seeds": [11, 23, 37],
+  "files": ["driver.py", "de-search.tsv", "de-holdout.tsv"],
+  "gate": ["{python}", "{spec}/driver.py", "gate", "{spec}/de-search.tsv"],
+  "benchmark": ["{python}", "{spec}/driver.py", "measure", "{spec}/de-search.tsv"],
+  "heldout_gate": ["{python}", "{spec}/driver.py", "gate", "{spec}/de-holdout.tsv"],
+  "heldout": ["{python}", "{spec}/driver.py", "measure", "{spec}/de-holdout.tsv"]
+}

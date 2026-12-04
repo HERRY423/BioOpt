@@ -297,6 +297,21 @@ WORKERS_ESCAPE = ('without /proc the count cannot be checked: remove "workers" '
 	'from config.json to run without the check')
 
 
+def proc_children_by_parent():
+	"""Snapshot PPIDs on Linux kernels that omit the optional task/children files."""
+	children = {}
+	for path in glob.iglob(os.path.join(PROC, '[0-9]*', 'stat')):
+		try:
+			with open(path, 'rb') as handle:
+				fields = handle.read().rsplit(b')', 1)[1].split()
+			parent = int(fields[1])  # state, ppid, ...
+			child = int(os.path.basename(os.path.dirname(path)))
+		except (OSError, ValueError, IndexError):
+			continue  # The process may have exited during this sample.
+		children.setdefault(parent, []).append(child)
+	return children
+
+
 def busy_threads(pid):
 	"""`(threads running, processes)` in the process tree under `pid` now:
 	a thread counts when the kernel shows it running or runnable (`R`)."""
@@ -304,6 +319,9 @@ def busy_threads(pid):
 	need_proc('counting the threads a run has running (config.json '
 		'"workers")', WORKERS_ESCAPE)
 	busy, seen, todo = 0, set(), [pid]
+	children = None
+	if not os.path.isfile(os.path.join(PROC, 'self', 'task', str(os.getpid()), 'children')):
+		children = proc_children_by_parent()
 
 	while todo:
 		one = todo.pop()
@@ -318,15 +336,18 @@ def busy_threads(pid):
 		except OSError:
 			continue
 
+		if children is not None:
+			todo.extend(children.get(one, ()))
 		for task in tasks:
 			base = os.path.join(PROC, str(one), 'task', task) + os.sep
 
 			try:
-				with open(base + 'stat') as handle:
-					busy += handle.read().rsplit(')', 1)[1].split()[0] == 'R'
+				with open(base + 'stat', 'rb') as handle:
+					busy += handle.read().rsplit(b')', 1)[1].split()[0] == b'R'
 
-				with open(base + 'children') as handle:
-					todo += [int(child) for child in handle.read().split()]
+				if children is None:
+					with open(base + 'children') as handle:
+						todo += [int(child) for child in handle.read().split()]
 			except (OSError, IndexError, ValueError):
 				pass
 

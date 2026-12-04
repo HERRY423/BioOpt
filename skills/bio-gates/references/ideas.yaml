@@ -1,0 +1,32 @@
+- category: SPARSE
+  profile: Repeated dense allocations when reducing a sparse count matrix.
+  try: Compute the reduction on CSR or CSC buffers along the relevant axis.
+  check: Preserve empty rows, explicit zeros, output dtype and axis order.
+- category: DTYPE
+  profile: Wide temporary buffers dominate peak memory.
+  try: Bound the intermediate count range before narrowing temporary integers.
+  check: Test the largest count and the accumulated sum. Keep the declared output dtype.
+- category: ENCODING
+  profile: Repeated string comparisons in a sequence statistics loop.
+  try: Use a byte lookup table for the existing symbol classes.
+  check: Include lowercase, ambiguous symbols and the workload's empty-input case.
+- category: IO
+  profile: Most time goes to loading columns or matrix blocks that are not consumed.
+  try: Select columns on read or read cell blocks from a backed h5ad file.
+  check: Preserve category metadata, missing values and the final partial block.
+- category: PARALLEL
+  profile: Independent samples queue behind a single CPU-bound aggregation.
+  try: Partition by sample and merge results in a fixed order.
+  check: Verify key uniqueness, boundary records and reproducibility across worker counts.
+- category: GPU
+  profile: Host-device copies dominate a repeated numerical operation.
+  try: Keep adjacent operations on the same device with the original dtype.
+  check: Compare floating outputs and memory use on the same input and hardware.
+- category: TOOL_SWAP
+  profile: CSV parsing dominates keyed-table processing.
+  try: Benchmark a parser with explicit column types under the same input contract.
+  check: Preserve quoted fields, literal identifiers, numeric precision and missing tokens.
+- category: ALGO
+  profile: A full sort dominates a top-k result.
+  try: Select the needed ranks and apply the original tie breaker within the result.
+  check: Exercise ties at the cutoff and verify identifiers and order.

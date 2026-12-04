@@ -1,9 +1,35 @@
 <h1 align="center"><img src="docs/banner/banner.png" alt="auto-optimize" width="880"></h1>
 
-[![CI](https://github.com/jmschrei/auto-optimize/actions/workflows/ci.yml/badge.svg)](https://github.com/jmschrei/auto-optimize/actions/workflows/ci.yml)
+[![CI](https://github.com/HERRY423/BioOpt/actions/workflows/ci.yml/badge.svg)](https://github.com/HERRY423/BioOpt/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Codex on Windows.** This fork includes a native Windows Codex skill for benchmark-driven optimization, correctness checks, and paired validation. See the [installation and usage guide](docs/codex-windows.md).
+**Codex, Antigravity and Claude Code on Windows, Ubuntu and macOS.** From this checkout, install the fork in a Python 3.11+ virtual environment with `python -m pip install .`. Choose the installation command for your client below.
+
+| Client | Install a user skill | Invoke the installed skill |
+| --- | --- | --- |
+| Codex | `auto-optimize install --client codex` | `$auto-optimize` |
+| Antigravity | `auto-optimize install --client antigravity` | `/auto-optimize` |
+| Claude Code | `auto-optimize install --client claude` | `/auto-optimize-code` on Ubuntu, `/auto-optimize` on Windows and macOS |
+
+For a shared project install, add `--project`. For the portable runner in Claude Code on Ubuntu, explicitly install `auto-optimize install --client claude auto-optimize`. The client guide covers native plugins, discovery directories and verification. [Client and OS guide](docs/clients.md)
+
+## Computational biology gates
+
+The `bioopt` command compares keyed expression tables, AnnData files and normalized VCF calls. It can prove each gate against planted mistakes and fetch checksum-pinned inputs, including Scanpy's raw PBMC3k. Install the companion skill with `auto-optimize install --client codex bio-gates` (or choose `antigravity` or `claude`). Native plugins include the skill.
+
+```console
+bioopt prove table
+bioopt fixture fetch de-search --dir fixtures
+bioopt gate table fixtures/de-search.tsv result.tsv --key gene --numeric log2FC --numeric padj
+```
+
+中文指南列出了比较规则、可选依赖和留出集配置。可运行的示例使用两组基因 ID 互不重叠的输入。[生物学门禁指南](skills/bio-gates/references/gates.md) · [表格序列化示例](examples/bio-gates/README.md)
+
+## Deep learning models
+
+`bioopt model` creates group-disjoint train, validation and test folds, selects PyTorch MLPs across training seeds, and benchmarks inference batch sizes and FP32/BF16 on validation data. Final evaluation binds the held-out fold to one frozen checkpoint and inference policy. The prediction gate also accepts sample-keyed NumPy tensors from other models. Install the client skill with `auto-optimize install --client codex model-optimize`, substituting `antigravity` or `claude` for those clients.
+
+小鼠皮层蛋白表达示例按动物划分并计算 AUROC，保存权重、实测延迟和独立测试报告。[模型实验指南](skills/model-optimize/references/studies.md) · [可运行的 PyTorch 示例](examples/model-optimize/README.md)
 
 [[Example Dashboard](https://claude.ai/artifact/724GcNKDAktnrgNkGxwh2f)] [[Glossay-Annotated Dashboard](https://claude.ai/artifact/S1nrSF1CSE3KLpZBEDxomB)]
 
@@ -26,8 +52,8 @@ already have in place, e.g., your own dashboards for monitoring processes.
 
 Conceptually, there are many things you may wish to auto-optimize, with performance
 of a machine learning model being the most popular. Each thing has a slightly
-different shape and so will have a separate skill. Currently, this repository only
-ships with `auto-optimize-code`, which focuses on optimizing the speed and memory
+different shape and so will have a separate skill. The upstream Linux skill,
+`auto-optimize-code`, focuses on optimizing the speed and memory
 usage of code (including model inference!) subject to identical outputs or other
 reasonable relaxed gates. As a random note, I have found that Sonnet 5.5 is very
 good at this task and produced better outputs much faster than Opus 5.5 with xhigh
@@ -50,7 +76,7 @@ Developed at the [Programmable Genomics Laboratory](https://programmable-genomic
 Everything below this is Claude-generated and human-reviewed. It is verbose, but
 also comprehensive documentation of a non-trivial tool.
 
-## Requirements
+## Requirements for the Claude Code Linux workflow
 
 - Claude Code. The skill spawns subagents and asks you questions, so it needs
   Claude Code's Agent and AskUserQuestion tools; the orchestrator, itself a
@@ -64,7 +90,7 @@ also comprehensive documentation of a non-trivial tool.
 
 `auto-optimize doctor` checks these once the installer is available (below).
 
-## Install
+## Installing the Claude Code Linux workflow
 
 The skill is one folder, `skills/auto-optimize-code/`. Each method below puts
 that folder where Claude Code looks for skills; use one of them.
@@ -72,17 +98,17 @@ that folder where Claude Code looks for skills; use one of them.
 **As a Claude Code plugin.** In Claude Code:
 
 ```
-/plugin install auto-optimize --marketplace jmschrei/auto-optimize
+/plugin install auto-optimize --marketplace HERRY423/BioOpt
 ```
 
-or, in two steps, `/plugin marketplace add jmschrei/auto-optimize` and then
+or, in two steps, `/plugin marketplace add HERRY423/BioOpt` and then
 `/plugin install auto-optimize@auto-optimize`. From a shell, `claude plugin
-marketplace add jmschrei/auto-optimize` and then `claude plugin install
+marketplace add HERRY423/BioOpt` and then `claude plugin install
 auto-optimize@auto-optimize`. The skill shows as
 `auto-optimize:auto-optimize-code`. Update it with `claude plugin update
 auto-optimize@auto-optimize`.
 
-**With the installer, no clone.** With [uv](https://docs.astral.sh/uv/):
+**Upstream Linux release on PyPI.** With [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uvx auto-optimize install              # into ~/.claude/skills/, for every project
@@ -493,7 +519,7 @@ remove `<work>`.
 | You want the search to stop | say so; it lets the iteration in flight settle, then ends the search and times the winner against A0 |
 | You want an ended search to go on | ask to reopen it (`autoopt.py end <work> --reopen`) |
 | No JupyterLab | `python3 $AO/autoopt.py status <work>` in a terminal, or `python3 $AO/dashboard/autoopt_monitor.py <work>/autooptimize --export dashboard.html` for a static page |
-| macOS or Windows | not supported: the scripts use Linux's `flock`, `/proc` and `/sys` |
+| macOS or Windows | Select the portable `auto-optimize` skill ([client guide](docs/clients.md)) |
 | An error or a refusal | ask Claude: `references/symptoms.md` maps the skill's messages to their fixes |
 | A bug | open an issue with the output of `auto-optimize doctor` and `autoopt.py status <work> --brief`, and the message |
 

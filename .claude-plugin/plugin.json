@@ -1,13 +1,13 @@
 {
 	"name": "auto-optimize",
-	"version": "1.0.0",
-	"description": "Search for a faster, leaner or smaller implementation of code by running many small measured experiments, each in its own git worktree, and keeping what survives.",
+	"version": "1.3.0",
+	"description": "Optimize code in isolated worktrees, check biological outputs and select deep learning models on independent biological groups.",
 	"author": {
 		"name": "Jacob Schreiber",
 		"url": "https://programmable-genomics.github.io"
 	},
-	"homepage": "https://github.com/jmschrei/auto-optimize",
-	"repository": "https://github.com/jmschrei/auto-optimize",
+	"homepage": "https://github.com/HERRY423/BioOpt",
+	"repository": "https://github.com/HERRY423/BioOpt",
 	"license": "MIT",
 	"keywords": ["optimization", "performance", "benchmarking", "speedup", "subagents"]
 }

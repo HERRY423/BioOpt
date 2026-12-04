@@ -1,3 +1,3 @@
-"""Install the auto-optimize Claude Code skills (`auto-optimize --help`)."""
+"""Install the auto-optimize agent skills (`auto-optimize --help`)."""
 
-__version__ = '1.0.0'
+__version__ = '1.3.0'

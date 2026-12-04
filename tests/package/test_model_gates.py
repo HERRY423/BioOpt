@@ -1,0 +1,125 @@
+"""Partition and tensor contracts shared by the model CLI and model studies."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from auto_optimize import cli as installer
+from bioopt.cli import main
+from bioopt_model import data
+
+
+def command(capsys, *args, code=0):
+    assert main(["model", *map(str, args)]) == code
+    return json.loads(capsys.readouterr().out)
+
+
+def test_groups_are_disjoint_and_assignment_is_order_independent(tmp_path):
+    source = tmp_path / "expression.csv"
+    header = "id,chr,x\n"
+    rows = [f"{g}_{i},chr{g},{i}\n" for g in range(10) for i in range(g + 1)]
+    source.write_text(header + "".join(rows), encoding="utf-8")
+    a = data.split(source, tmp_path / "a", "id", "chr", 4, [], [])
+    source.write_text(header + "".join(reversed(rows)), encoding="utf-8")
+    b = data.split(source, tmp_path / "b", "id", "chr", 4, [], [])
+    for name in data.FOLDS:
+        x, y = a["folds"][name], b["folds"][name]
+        assert x["groups"] == y["groups"] and set(x["ids"]) == set(y["ids"])
+    all_groups = [g for entry in a["folds"].values() for g in entry["groups"]]
+    assert len(all_groups) == len(set(all_groups)) == 10
+    assert sum(f["rows"] for f in a["folds"].values()) == len(rows)
+    with pytest.raises(ValueError, match="already exists"):
+        data.split(source, tmp_path / "a", "id", "chr", 4, [], [])
+    for val, test in ((["chr2"], []), (["chr1"], ["chr1"]), (["bad"], ["chr2"])):
+        with pytest.raises(ValueError, match="disjoint"):
+            data.split(source, tmp_path / "bad", "id", "chr", 4, val, test)
+    source.write_text(header + "".join(rows) + rows[0], encoding="utf-8")
+    with pytest.raises(ValueError, match="unique"):
+        data.split(source, tmp_path / "bad", "id", "chr", 4, [], [])
+    assert not (tmp_path / "bad").exists()
+
+
+@pytest.mark.parametrize("client", installer.CLIENTS)
+def test_script_in_each_installed_model_skill_works_without_site_packages(tmp_path, client):
+    skills = tmp_path / "client skills"
+    assert installer.main(["install", "--client", client, "model-optimize", "-d", str(skills)]) == 0
+    source = tmp_path / "samples.tsv"
+    source.write_bytes(b"sample\tfamily\na\tA\nb\tB\nc\tC\n")
+    p = subprocess.run([sys.executable, "-E", "-s", "-S", str(skills / "model-optimize/scripts/model_opt.py"),
+                        "split", str(source), "--id", "sample", "--group", "family", "--out", str(tmp_path / "split")],
+                       capture_output=True, check=True, text=True)
+    assert json.loads(p.stdout)["folds"]["test"] == {"samples": 1, "groups": 1}
+
+
+def test_exact_predictions_keep_dtype_axes_ids_and_bits(tmp_path, capsys):
+    np = pytest.importorskip("numpy")
+    ref, actual = tmp_path / "ref.npz", tmp_path / "out.npz"
+    ids = np.array(["001", "002", "003"])
+    vals = np.array([[2, -0.0], [1, 2], [4, 8]], dtype="float32")
+    cols = ["A", "B"]
+    np.savez(ref, ids=ids, values=vals, outputs=cols)
+    np.savez(actual, ids=ids[::-1], values=vals[::-1], outputs=cols)
+    assert command(capsys, "compare", ref, actual)["passed"]
+    for keys, values, outputs in ((ids[::-1], vals, cols), (ids, vals + 0.0, cols),
+                                  (ids, vals.astype("float64"), cols), (ids, vals, cols[::-1]),
+                                  (ids[:2], vals[:2], cols)):
+        np.savez(actual, ids=keys, values=values, outputs=outputs)
+        assert not command(capsys, "compare", ref, actual, code=1)["passed"]
+    for keys, values in ((["a", "a", "a"], vals), (ids, vals * np.nan), (ids.astype(object), vals)):
+        np.savez(actual, ids=keys, values=values, outputs=cols)
+        assert command(capsys, "compare", ref, actual, code=2)["status"] == "error"
+
+
+def test_auc_drop_is_against_independent_targets_for_each_output(tmp_path, capsys):
+    np = pytest.importorskip("numpy")
+    ref, actual, truth = [tmp_path / name for name in ("ref.npz", "out.npz", "truth.npz")]
+    vals = np.array([[0, 0], [0, 0], [1, 1], [1, 1]])
+    ids = np.array(["z", "a", "b", "c"])
+    np.savez(ref, ids=ids, values=vals, outputs=["x", "y"])
+    np.savez(truth, ids=ids[::-1], values=vals[::-1], groups=["d1", "d1", "d2", "d2"], outputs=["x", "y"])
+    np.savez(actual, ids=ids, values=np.column_stack([vals[:, 0], 1 - vals[:, 1]]), outputs=["x", "y"])
+    args = ("compare", ref, actual, "--metric", "auroc", "--targets", truth, "--unit", "group")
+    result = command(capsys, *args, "--max-drop", 0.5, code=1)
+    assert result["baseline"] == [1, 1] and result["drop"] == [0, 1] and result["scoring_units"] == 2
+    tie = np.column_stack([vals[:, 0], np.zeros(4)])
+    np.savez(actual, ids=ids, values=tie, outputs=["x", "y"])
+    assert command(capsys, *args, "--max-drop", 0.5)["candidate"] == [1, 0.5]
+    for extra in ([], ["--max-drop", "nan"], ["--max-drop", "-0.01"]):
+        command(capsys, *args, *extra, code=2)
+    np.savez(truth, ids=ids, values=vals, groups=["d", "e", "d", "e"], outputs=["x", "y"])
+    assert "one target" in command(capsys, *args, "--max-drop", 0, code=2)["detail"]
+
+
+def test_pearson_constants_and_group_bootstrap(tmp_path, capsys):
+    np = pytest.importorskip("numpy")
+    from bioopt_model.metrics import cluster_interval
+    ref, actual, truth = [tmp_path / name for name in ("a.npz", "b.npz", "y.npz")]
+    ids = ["a", "b", "c", "d"]
+    y = np.array([-1., 1., 2., 3.])
+    for path, vals in ((ref, y), (actual, -y), (truth, y)):
+        np.savez(path, ids=ids, values=vals)
+    args = ("compare", ref, actual, "--metric", "pearson", "--targets", truth, "--max-drop", "0.01")
+    assert command(capsys, *args, code=1)["drop"][0] == pytest.approx(2)
+    np.savez(actual, ids=ids, values=np.zeros(4))
+    assert "constant" in command(capsys, *args, code=1)["reason"]
+    np.savez(truth, ids=ids, values=np.ones(4))
+    command(capsys, *args, code=2)
+    groups = np.repeat(np.array(ids), 5)
+    ci = cluster_interval("pearson", np.repeat(y, 5), np.repeat(y * 2, 5), groups, "group", 80, 11)
+    assert ci["interval"] == pytest.approx([1, 1]) and ci["groups"] == 4 and 0 < ci["defined"] <= 80
+
+
+def test_group_scores_for_extreme_finite_predictions():
+    np = pytest.importorskip("numpy")
+    from bioopt_model.metrics import cluster_interval, quality
+    y = np.repeat([0, 0, 1, 1], 3)
+    groups = np.repeat(["a", "b", "c", "d"], 3)
+    largest = np.finfo(np.longdouble).max
+    scores = np.where(y, largest, largest / 2)
+    assert quality("auroc", y, scores, groups) == [1]
+    assert quality("pearson", scores, scores, groups) == pytest.approx([1])
+    ci = cluster_interval("auroc", y, scores, groups, "group", 80, 11)
+    assert ci["interval"] == [1, 1]

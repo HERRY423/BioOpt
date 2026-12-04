@@ -1,0 +1,51 @@
+"""Render the recorded model selection and sealed test result."""
+
+
+def cell(value):
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def number(value):
+    return "—" if value is None else f"{value:.5g}"
+
+
+def markdown(study, result, manifest):
+    folds = manifest["folds"]
+    selected, policy = study["selected"], study["policy"]
+    lines = ["# 模型优化实验", "",
+             f"模型为 {cell(selected['name'])}，训练种子 {selected['seed']}，采用第 {selected['epoch']} 轮权重。",
+             f"训练、验证和测试分别含 {len(folds['train']['groups'])}、{len(folds['validation']['groups'])}、"
+             f"{len(folds['test']['groups'])} 个独立分组。分组列为 {cell(manifest['group'])}。",
+             "", "## 验证集模型选择", "",
+             f"评价指标为 {study['metric'].upper()}，计分单位为 {study['spec']['unit']}。"
+             "按各训练种子的验证分数中位数选择模型，同分时采用配置中排在前面的候选。",
+             "", "| 候选 | 各训练种子的最佳验证分数 | 中位数 |", "| --- | --- | --- |"]
+    for trial in study["trials"]:
+        scores = ", ".join(f"{r['seed']} → {number(r['validation_score'])}" for r in trial["runs"])
+        lines.append(f"| {cell(trial['candidate'])} | {scores} | {number(trial['median_validation'])} |")
+    mode = study["spec"]["inference"].get("max_drop")
+    rule = "逐位一致" if mode is None else f"{study['metric'].upper()} 允许下降 {mode}"
+    lines.extend(["", "## 验证集推理测量", "",
+                  f"门禁为{rule}。设备为 {study['runtime']['device']}，PyTorch {study['runtime']['torch']}。"
+                  f"每个计时样本覆盖完整验证集。最终采用 {policy['precision']}，批大小 {policy['batch_size']}。",
+                  "", "| 精度 | 批大小 | 门禁通过 | 中位数 ms | P95 ms | 样本/秒 |", "| --- | ---: | --- | ---: | ---: | ---: |"])
+    for p in study["profiles"]:
+        lines.append(f"| {p['precision']} | {p['batch_size']} | {'是' if p['gate']['passed'] else '否'} | "
+                     f"{number(p.get('median_ms'))} | {number(p.get('p95_ms'))} | {number(p.get('samples_per_second'))} |")
+    lines.extend(["", "## 独立测试", "", f"评估状态为 {result['status']}。"])
+    if "score" in result:
+        lines.append(f"{result['samples']} 条测量来自 {result['groups']} 个分组。"
+                     f"{study['metric'].upper()} 为 {number(result['score'])}，FP32 参考分数为 {number(result['reference_score'])}。")
+        if "positive_units" in result:
+            lines.append(f"阳性计分单位 {result['positive_units']} 个，阴性计分单位 {result['negative_units']} 个。")
+        ci = result.get("uncertainty")
+        if ci and ci["interval"] is not None:
+            lo, hi = ci["interval"]
+            lines.append(f"按独立分组重采样的 95% 百分位区间为 [{number(lo)}, {number(hi)}]，"
+                         f"{ci['requested']} 次重采样中有 {ci['defined']} 次指标有定义。")
+    if result["status"] != "pass":
+        lines.append(cell(result.get("detail") or result.get("gate", {}).get("reason") or result.get("gate")))
+    lines.extend(["", f"划分时输入表的 SHA-256 为 `{manifest['source_sha256']}`。",
+                  f"权重 SHA-256 为 `{study['weights_sha256']}`。",
+                  "", "[训练与计时记录](study.json) · [最终评估回执](final.json) · [冻结权重和预处理参数](weights.npz)", ""])
+    return "\n".join(lines)

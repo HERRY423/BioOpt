@@ -1,27 +1,28 @@
 ---
 name: auto-optimize-code
 description: >-
-  Search for a faster, leaner or smaller implementation of code by running
-  many small experiments and keeping what survives. Use when asked to
-  optimize, speed up or slim a function, a script, a command-line tool or a
-  library, or to search over implementations of it for speed, memory or output
-  size; to improve one number while another must not move ("faster, but
-  outputs match to 1e-5"); to check on a running search or read what one
-  found ("how is the search going", "what is on the frontier", "what did A7
-  try"); to end, resume or finish one; or to ship the winner ("ship it",
-  "open a PR with the result", "apply the change to my script"): written
-  into the original files, as a branch, or as an optimization PR, a
-  unit-test PR and a bug report on GitHub, reviewed before posting. Covers
-  the objective/gate/observer interview, a git worktree per iteration,
-  optimizing a copy of a GitHub repository, new unit tests as a gate, a setup
-  subagent for the benchmark and baseline, median-of-N-seeds against a noise
-  band, a tree search that promotes each kept change, generated briefs and
-  READMEs, the paired timing of the winner, shipping, the final report, and
-  the dashboard. Router skill: read the step's reference file under `references/`
-  before doing that step's work.
+  Claude Code on Linux. Optimize a function, script, command-line tool or library
+  for runtime, memory or output size while checking its outputs. Start, inspect,
+  resume or ship a search with Claude subagents, isolated worktrees, repeated
+  measurements, a dashboard and paired confirmation. Use for existing Linux
+  searches with an autooptimize/config.json directory layout.
 ---
 
 # auto-optimize-code
+
+For grouped deep-learning model selection, follow the companion `model-optimize`
+skill. Its tensor comparison command can also serve an existing model's `checks.compare` driver.
+
+This workflow uses Claude Code's Agent tools and Linux facilities. For a new
+search in Codex, Antigravity or native Claude Code on Windows or macOS, follow
+the sibling skill in `../auto-optimize/SKILL.md` and resolve its scripts from that
+directory. Existing searches with `autooptimize/config.json`
+resume with this Linux workflow. The portable runner reads its own run layout.
+
+For expression tables, AnnData and VCF, the companion `bio-gates` skill and
+the installed `bioopt` command provide strict comparisons, planted faults and
+checksum-pinned fixtures. Invoke the selected gate from the task's `checks.compare`
+driver after generating the candidate output.
 
 Turn "make this better" into a search that runs itself: a benchmark that
 emits numbers, a baseline, then one subagent at a time, each trying one

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "auto-optimize"
 dynamic = ["version"]
-description = "Claude Code skills that search for faster, leaner or smaller code by running many small measured experiments."
+description = "Benchmark code, verify computational biology outputs and evaluate deep learning models with Codex, Antigravity and Claude Code."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -18,18 +18,22 @@ classifiers = [
 	"Intended Audience :: Developers",
 	"Intended Audience :: Science/Research",
 	"Operating System :: POSIX :: Linux",
+	"Operating System :: Microsoft :: Windows",
+	"Operating System :: MacOS :: MacOS X",
 	"Programming Language :: Python :: 3",
 	"Topic :: Software Development :: Testing",
 ]
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/jmschrei/auto-optimize"
-Issues = "https://github.com/jmschrei/auto-optimize/issues"
-Changelog = "https://github.com/jmschrei/auto-optimize/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/HERRY423/BioOpt"
+Issues = "https://github.com/HERRY423/BioOpt/issues"
+Changelog = "https://github.com/HERRY423/BioOpt/blob/main/CHANGELOG.md"
+Upstream = "https://github.com/jmschrei/auto-optimize"
 
 [project.scripts]
 auto-optimize = "auto_optimize.cli:main"
+bioopt = "bioopt.cli:main"
 
 [dependency-groups]
 dev = ["pytest"]
@@ -38,14 +42,14 @@ dev = ["pytest"]
 path = "src/auto_optimize/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/auto_optimize"]
+packages = ["src/auto_optimize", "skills/bio-gates/scripts/bioopt", "skills/model-optimize/scripts/bioopt_model"]
 
 # The skills ship inside the package, where `auto-optimize install` finds them.
 [tool.hatch.build.targets.wheel.force-include]
 "skills" = "auto_optimize/skills"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/", "skills/", "tests/", "examples/", "README.md", "CHANGELOG.md", "LICENSE", ".claude-plugin/"]
+include = ["src/", "skills/", "tests/", "examples/", "docs/codex-windows.md", "docs/clients.md", "README.md", "CHANGELOG.md", "LICENSE", ".claude-plugin/", ".codex-plugin/", ".antigravity-plugin/", ".agents/plugins/marketplace.json"]
 exclude = ["__pycache__", "*.pyc"]
 
 [tool.pytest.ini_options]
