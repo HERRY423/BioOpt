@@ -4,12 +4,12 @@ The [Codex skill](../skills/auto-optimize/SKILL.md) runs optimization experiment
 
 ## Install the Codex skill
 
-You need Python 3.11 or later and Git on PATH. Run these commands in PowerShell from a clone of this repository:
+You need Python 3.9 or later and Git on PATH. Run these commands in PowerShell from a clone of this repository:
 
 ~~~powershell
 $source = (Resolve-Path '.\skills\auto-optimize').Path
 python -B (Join-Path $source 'scripts\autoopt.py') doctor
-if ($LASTEXITCODE -ne 0) { throw 'Auto Optimize requires Python 3.11+ and Git.' }
+if ($LASTEXITCODE -ne 0) { throw 'Auto Optimize requires Python 3.9+ and Git.' }
 
 $skills = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.agents\skills'
 $target = Join-Path $skills 'auto-optimize'

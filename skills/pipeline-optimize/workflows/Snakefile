@@ -1,0 +1,50 @@
+from pathlib import Path
+
+INPUT = Path(config["input"]).resolve()
+FAI = str(INPUT / "reference.fa.fai")
+VCF = str(INPUT / "calls.vcf.gz")
+INDEX = next((VCF + ext for ext in (".csi", ".tbi") if Path(VCF + ext).is_file()), VCF + ".tbi")
+SHARDS = int(config.get("shards", 4))
+GAP = int(config.get("gap", 4096))
+
+
+def parts(wildcards):
+    plan = Path(checkpoints.scatter.get().output.plan)
+    return [f"parts/{bed.stem}" for bed in sorted(plan.glob("part-*.bed"))]
+
+
+rule all:
+    input: "gathered"
+
+
+checkpoint scatter:
+    input: bed=str(INPUT / "targets.bed"), fai=FAI, vcf=VCF
+    output: plan=directory("shards")
+    params: shards=SHARDS
+    threads: 1
+    resources: mem_mb=256
+    benchmark: "bench/scatter/job.tsv"
+    shell: "bioopt pipeline scatter {input.bed:q} --fai {input.fai:q} --shards {params.shards} --vcf {input.vcf:q} --out {output.plan:q}"
+
+
+rule project:
+    input:
+        bed=lambda wc: str(Path(checkpoints.scatter.get().output.plan) / (wc.part + ".bed")),
+        manifest=lambda wc: str(Path(checkpoints.scatter.get().output.plan) / "shards.json"),
+        vcf=VCF, index=INDEX, fai=FAI
+    output: directory("parts/{part}")
+    params: gap=GAP
+    wildcard_constraints: part=r"part-\d{6}"
+    threads: 1
+    resources: mem_mb=256
+    benchmark: "bench/project/{part}.tsv"
+    shell: "bioopt pipeline project {input.vcf:q} {input.bed:q} --fai {input.fai:q} --gap {params.gap} --source-lock {input.manifest:q} --out {output:q}"
+
+
+rule gather:
+    input: plan=lambda wc: checkpoints.scatter.get().output.plan, parts=parts, fai=FAI
+    output: directory("gathered")
+    threads: 1
+    resources: mem_mb=256
+    benchmark: "bench/gather/job.tsv"
+    shell: "bioopt pipeline gather --shards {input.plan:q} --part-list {input.parts:q} --fai {input.fai:q} --out {output:q}"

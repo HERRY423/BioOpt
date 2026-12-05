@@ -15,6 +15,7 @@ Standard library only, Python 3.9 or later.
 """
 
 import os
+from pathlib import Path
 import re
 import sys
 import json
@@ -303,9 +304,15 @@ def install(args):
 def uninstall(args):
 	skills_dir = target_dir(args)
 	skills = bundled_skills()
-	names = args.skills or [name for name in skills if ownership(
-		os.path.join(skills_dir, name), name)[0] in ('copy', 'link', 'stale')]
-	for name in choose(names or [default_skill(args.client)], skills):
+	names = args.skills
+	if not names:
+		preferred = default_skill(args.client)
+		alternate = PORTABLE if preferred == CLASSIC else CLASSIC
+		if (not os.path.lexists(os.path.join(skills_dir, preferred))
+				and ownership(os.path.join(skills_dir, alternate), alternate)[0] in ('copy', 'link')):
+			preferred = alternate
+		names = [preferred]
+	for name in choose(names, skills):
 		removed = uninstall_one(name, skills_dir, args.force)
 		print('removed {}'.format(removed) if removed else
 			'{} is not installed in {}'.format(name, skills_dir))
@@ -362,8 +369,37 @@ def plugin_installs():
 		and entry.get('installPath')]
 
 
+def native_plugin_roots(client, start):
+	"""Find installed plugin layouts without treating marketplace source checkouts as installations."""
+	if client == 'claude':
+		return [(scope, Path(root), PLUGIN_ID, None) for scope, root in plugin_installs()]
+	if client == 'codex':
+		base = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'plugins' / 'cache'
+		manifests = [('user', p) for p in sorted(base.glob('*/bioopt/*/.codex-plugin/plugin.json'))]
+	else:
+		dirs = [('user', Path(user_skills_dir(client)).parent / 'plugins')]
+		dirs += [('project', Path(folder).parent / 'plugins') for folder in project_dirs(start, client)]
+		manifests = [(scope, path) for scope, folder in dirs for pattern in
+			('*/.antigravity-plugin/plugin.json', '*/plugin.json') for path in sorted(folder.glob(pattern))]
+	roots = {}
+	for scope, manifest in manifests:
+		try:
+			info = json.loads(manifest.read_text(encoding='utf-8'))
+		except (OSError, ValueError):
+			continue
+		if not isinstance(info, dict) or info.get('name') != 'bioopt':
+			continue
+		root = manifest.parent if manifest.parent.name[0] != '.' else manifest.parent.parent
+		declared = None
+		if client == 'codex' and 'skills' in info:
+			paths = info['skills'] if isinstance(info['skills'], list) else [info['skills']]
+			declared = {(root / p).resolve() for p in paths if isinstance(p, str)}
+		roots[root.resolve()] = (scope, root, 'bioopt', declared)
+	return list(roots.values())
+
+
 def installations(start=None, client='claude'):
-	"""Discover local skills for this client and Claude's recorded plugin installs."""
+	"""Discover installed skills and managed plugin files visible to this client."""
 
 	found, seen = [], set()
 	shipped = set(bundled_skills())
@@ -410,16 +446,18 @@ def installations(start=None, client='claude'):
 				'mode': {'copy': 'copy', 'link': 'symlink'}.get(kind,
 					'not installed by auto-optimize'), 'path': path})
 
-	for scope, root in (plugin_installs() if client == 'claude' else []):
+	for scope, root, plugin_id, declared in native_plugin_roots(client, start):
 		folder = os.path.join(root, 'skills')
 
 		for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
 			path = os.path.join(folder, name)
 
-			if os.path.isfile(os.path.join(path, 'SKILL.md')):
+			if declared is not None and Path(path).resolve() not in declared and Path(folder).resolve() not in declared:
+				continue
+			if name in shipped and os.path.isfile(os.path.join(path, 'SKILL.md')):
 				found.append({'name': frontmatter_name(path) or name,
 					'version': skill_version(path), 'scope': scope,
-					'mode': 'plugin ' + PLUGIN_ID, 'path': path})
+					'mode': 'plugin ' + plugin_id, 'path': path})
 
 	return found
 
@@ -556,13 +594,13 @@ def doctor(args):
 	supported = sys.platform in ('linux', 'darwin', 'win32') if not classic else (
 		default_skill(args.client) == CLASSIC)
 	report(supported, '{} for {} on {}'.format(name, args.client, sys.platform))
-	minimum = (3, 11) if name == PORTABLE else PYTHON_FLOOR
+	minimum = PYTHON_FLOOR
 	python, version = runtime_python(minimum, not classic)
 	report(version >= minimum, '{} {} or later on PATH: {}'.format(
 		'python3' if classic else 'Python', '.'.join(map(str, minimum)),
 		'{} at {}'.format('.'.join(map(str, version)), ' '.join(python)) if version else 'not found'))
 
-	required = [] if name in ('bio-gates', 'model-optimize') else [('git', 'every iteration is a git worktree')]
+	required = [] if name in ('bio-gates', 'model-optimize', 'pipeline-optimize') else [('git', 'every iteration is a git worktree')]
 	if classic:
 		required.append(('tar', "the checks export an iteration's tree"))
 	for tool, why in required:
@@ -572,15 +610,26 @@ def doctor(args):
 
 	missing = []
 
+	if version and name == 'pipeline-optimize':
+		code, _ = run(python + ['-c', 'import pysam'])
+		report(code == 0, 'pysam (indexed VCF projection and gather)', required=False)
+		for tool in ('nextflow', 'snakemake', 'docker'):
+			report(bool(shutil.which(tool)), tool, required=False)
 	if version and name == 'model-optimize':
 		for module, purpose in [('numpy', 'prediction comparisons'), ('torch', 'MLP training and inference')]:
 			code, _ = run(python + ['-c', 'import ' + module])
 			report(code == 0, '{} ({})'.format(module, purpose), required=False)
 	if version and name == 'bio-gates':
-		for module, purpose in [('anndata', 'AnnData comparisons'), ('pysam', 'VCF normalization when bcftools is absent')]:
+		for module, purpose in [('anndata', 'AnnData comparisons'), ('pysam', 'VCF normalization when bcftools is absent'),
+							('sklearn', 'stochastic partition comparisons'), ('scipy', 'embedding neighborhoods'),
+							('zarr', 'SpatialData stores'), ('pyarrow', 'Parquet and Arrow payloads')]:
 			code, _ = run(python + ['-c', 'import ' + module])
 			report(code == 0, '{} ({})'.format(module, purpose), required=False)
 		report(bool(shutil.which('bcftools')), 'bcftools (VCF normalization)', required=False)
+	if version and name == PORTABLE:
+		for module, purpose in [('psutil', 'process-tree memory measurements'), ('pynvml', 'per-process NVIDIA VRAM')]:
+			code, _ = run(python + ['-c', 'import ' + module])
+			report(code == 0, '{} ({})'.format(module, purpose), required=False)
 	if version and classic:
 		for module, package, why in OPTIONAL:
 			code, _ = run(python + ['-c', 'import importlib.util, sys; '

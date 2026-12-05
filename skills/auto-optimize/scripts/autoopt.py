@@ -1,7 +1,6 @@
 """Portable benchmark and worktree runner for the auto-optimize skill."""
 
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -16,8 +15,10 @@ if os.name == "nt":
 else:
     import fcntl
 
+from autoopt_files import atomic_write as write_bytes, digest, load_digest_cache
 import autoopt_control as control
 import autoopt_report as reporting
+import autoopt_resources as resources
 import autoopt_ship as shipping
 
 
@@ -33,19 +34,8 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def write_bytes(path, data):
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(data)
-    temporary.replace(path)
-
-
 def write_json(path, data):
     write_bytes(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
-
-
-def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 @contextmanager
@@ -97,7 +87,7 @@ def read_config(path):
     required = {"benchmark", "gate", "metric", "files", "seeds"}
     optional = {"direction", "min_gain_pct", "noise_multiplier", "timeout_seconds", "max_trials",
                 "observe", "checks", "profile", "launcher", "max_hours", "max_stages", "gate_each_seed",
-                "heldout", "heldout_gate", "monitor_gpu"}
+                "heldout", "heldout_gate", "monitor_gpu", "resources", "confirmation_alpha", "confirmation_seeds"}
     if not isinstance(spec, dict) or not required <= spec.keys() or spec.keys() - required - optional:
         raise RunError("Invalid config keys. Use the schema in SKILL.md.")
     for key in ("benchmark", "gate"):
@@ -130,12 +120,16 @@ def read_config(path):
     if type(budget) is not int or budget < 1:
         raise RunError("max_trials must be a positive integer.")
     control.validate(spec, RunError)
+    try:
+        resources.configure(spec)
+    except ValueError as exc:
+        raise RunError(str(exc)) from exc
     return spec
 
 
-def fingerprints(config, spec):
+def fingerprints(config, spec, cache=None):
     paths = [config, *((config.parent / name).resolve() for name in spec["files"])]
-    return {str(path): digest(path) for path in paths}
+    return {str(path): digest(path, cache) for path in paths}
 
 
 def command_for(arguments, config, tree, seed):
@@ -167,30 +161,33 @@ def invoke(stage, config, spec, tree, seed, log, arguments=None):
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONIOENCODING": "utf-8",
     }
+    costs = {}
+    monitored = stage == "benchmark" and "resources" in spec
     try:
-        result = subprocess.run(
-            argv,
-            cwd=tree,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=spec["timeout_seconds"],
-        )
+        if monitored:
+            resources.advise_eviction(config.parent, spec["resources"].get("evict_files", []))
+        with log.with_suffix(".stdout.log").open("wb") as out, log.with_suffix(".stderr.log").open("wb") as err:
+            rc, measured = resources.measure(argv, spec["resources"] if monitored else {"collect": ["wall_seconds"], "sample_ms": 1000},
+                                             cwd=tree, env=env, timeout=spec["timeout_seconds"], stdout=out, stderr=err)
+        if rc:
+            raise RunError(f"{stage} exited with {rc}. Logs: {log.parent}")
+        if monitored:
+            costs = measured
+            write_json(log.with_suffix(".resources.json"), costs)
     except subprocess.TimeoutExpired as error:
-        log.with_suffix(".stdout.log").write_bytes(error.stdout or b"")
-        log.with_suffix(".stderr.log").write_bytes(error.stderr or b"")
         raise RunError(f"{stage} ran past its timeout. Logs: {log.parent}") from error
     except OSError as error:
         raise RunError(f"Could not launch {stage}: {error}") from error
-    log.with_suffix(".stdout.log").write_bytes(result.stdout)
-    log.with_suffix(".stderr.log").write_bytes(result.stderr)
-    if result.returncode:
-        raise RunError(f"{stage} exited with {result.returncode}. Logs: {log.parent}")
+    except (ImportError, ValueError, RuntimeError) as error:
+        raise RunError(f"Resource measurement failed: {error}") from error
     if stage != "benchmark":
         return None
     names = [spec["metric"], *spec["observe"]]
+    if set(names) <= costs.keys():
+        return costs
     try:
-        metrics = json.loads(result.stdout.decode("utf-8").strip().splitlines()[-1])
+        output = log.with_suffix(".stdout.log").read_bytes()
+        metrics = {**json.loads(output.decode("utf-8").strip().splitlines()[-1]), **costs}
         if all(is_number(metrics[name]) for name in names):
             return {name: metrics[name] for name in names}
     except (UnicodeError, ValueError, IndexError, KeyError, TypeError):
@@ -215,10 +212,14 @@ def measure(config, spec, tree, commit, logs):
         for index, seed in enumerate(spec["seeds"], 1)
     ]
     require_clean(tree, commit)
-    return {
+    result = {
         "values": [row[spec["metric"]] for row in rows],
         "observed": {name: [row[name] for row in rows] for name in spec["observe"]},
     }
+    if "resources" in spec:
+        limits = spec["resources"]["limits"]
+        result["violations"] = resources.violations({name: [row[name] for row in rows] for name in limits}, limits)
+    return result
 
 
 def capture_profile(config, spec, tree, commit, log):
@@ -253,23 +254,21 @@ def pair(run, config, spec, baseline, winner, label="paired"):
     rows = []
     sides = {"baseline": baseline, "winner": winner}
     logs = run / "logs" / label
-    for label, entry in sides.items():
+    schedule = control.confirmation_seeds(spec)
+    for side, entry in sides.items():
         tree = run / entry["id"]
         require_clean(tree, entry["commit"])
-        check_revision(config, spec, tree, logs / label)
-    for order in range(2):
-        for index, seed in enumerate(spec["seeds"]):
-            row = {"seed": seed, "pass": order + 1}
-            labels = list(sides) if (order + index) % 2 == 0 else list(reversed(sides))
-            for label in labels:
-                metrics = invoke(
-                    "benchmark", config, spec, run / sides[label]["id"], seed,
-                    logs / f"{order + 1}-{index + 1}-{label}",
-                )
-                row[label] = metrics[spec["metric"]]
-                if spec["observe"]:
-                    row.setdefault("observed", {})[label] = {name: metrics[name] for name in spec["observe"]}
-            rows.append(row)
+        check_revision(config, {**spec, "seeds": schedule}, tree, logs / side)
+    for index, seed in enumerate(schedule):
+        row = {"seed": seed, "pass": 1}
+        order = list(sides) if index % 2 == 0 else list(reversed(sides))
+        for side in order:
+            metrics = invoke("benchmark", config, spec, run / sides[side]["id"], seed,
+                             logs / f"{index + 1}-{side}")
+            row[side] = metrics[spec["metric"]]
+            if spec["observe"]:
+                row.setdefault("observed", {})[side] = {name: metrics[name] for name in spec["observe"]}
+        rows.append(row)
     for entry in sides.values():
         require_clean(run / entry["id"], entry["commit"])
     return rows
@@ -278,14 +277,18 @@ def pair(run, config, spec, baseline, winner, label="paired"):
 def init(args, run):
     config = Path(args.config).resolve()
     spec = read_config(config)
-    frozen = fingerprints(config, spec)
+    directories = [(config.parent / p).resolve() for p in spec["files"] if (config.parent / p).is_dir()]
+    if any(run.is_relative_to(d) for d in directories):
+        raise RunError("Place the run outside frozen input directories.")
+    cache = {}
+    frozen = fingerprints(config, spec, cache)
     store = run / "repo"
     standalone = None
     if args.source:
         source = Path(git_text(Path(args.source).resolve(), "rev-parse", "--show-toplevel")).resolve()
         if run.is_relative_to(source):
             raise RunError("Place the run directory outside the source repository.")
-        if any(Path(path).is_relative_to(source) for path in frozen):
+        if any(Path(path).is_relative_to(source) for path in frozen) or any(source.is_relative_to(d) for d in directories):
             raise RunError("Place the config and its frozen files outside the source repository.")
         dirty = bool(git_text(source, "status", "--porcelain"))
         object_format = git_text(source, "rev-parse", "--show-object-format")
@@ -319,6 +322,7 @@ def init(args, run):
         "created_at": control.now(),
         "settings": control.settings(spec),
     }
+    write_json(run / "input-digests.json", cache)
     if standalone:
         state["standalone"] = standalone
     return state
@@ -348,10 +352,16 @@ def mutate(args, run, state, config, spec):
         if active:
             raise RunError(f"{active['id']} is already active.")
         control.check_budget(state, spec, RunError)
+        parent = winner
+        if args.from_iteration is not None:
+            result = resources.pareto(reporting.iteration_rows(state), control.settings(spec))
+            if args.from_iteration not in result.get("front", []):
+                raise RunError("--from requires a feasible iteration on the measured resource Pareto front.")
+            parent = control.get_entry(state, args.from_iteration, RunError)
         trial_id = f"A{len(state['trials']) + 1}"
-        git(run / "repo", "worktree", "add", "--detach", str(run / trial_id), winner["commit"])
+        git(run / "repo", "worktree", "add", "--detach", str(run / trial_id), parent["commit"])
         state["active"] = {
-            "id": trial_id, "idea": args.idea, "parent": winner_id,
+            "id": trial_id, "idea": args.idea, "parent": parent["id"],
             "category": args.category, "stage": state.get("stage", 1),
         }
         return
@@ -365,8 +375,9 @@ def mutate(args, run, state, config, spec):
             tree = run / trial_id
             require_clean(tree)
             commit, *parents = git_text(tree, "rev-list", "--parents", "-n", "1", "HEAD").split()
-            if parents != [winner["commit"]]:
-                raise RunError("Commit the candidate as one child of the measured winner.")
+            parent = control.get_entry(state, active["parent"], RunError)
+            if parents != [parent["commit"]]:
+                raise RunError("Commit the candidate as one child of its measured parent.")
             active["commit"] = commit
             if spec["monitor_gpu"]:
                 state.setdefault("hardware", []).append(control.hardware(trial_id, True))
@@ -377,6 +388,12 @@ def mutate(args, run, state, config, spec):
                 active.update({"kept": False, "error": str(error)})
             else:
                 active.update(performance(winner["values"], active["values"], spec))
+                if parent["id"] != winner_id:
+                    active["compared_to"] = winner_id
+                    active["selection_median"] = active["parent_median"]
+                    active["parent_median"] = statistics.median(parent["values"])
+                if "resources" in spec:
+                    active["kept"] = not active["violations"] and (active["kept"] or bool(winner.get("violations")))
                 if active["kept"]:
                     state["winner"] = trial_id
         state["trials"].append(active)
@@ -384,6 +401,8 @@ def mutate(args, run, state, config, spec):
         return
     if active:
         raise RunError(f"Score or discard {active['id']} before finishing.")
+    if winner.get("violations"):
+        raise RunError("No selected iteration satisfies the resource limits.")
     if winner_id != "A0":
         state.setdefault("hardware", []).append(control.hardware("finish", spec["monitor_gpu"]))
         rows = pair(run, config, spec, baseline, winner)
@@ -392,11 +411,13 @@ def mutate(args, run, state, config, spec):
             heldout_spec = {**spec, "benchmark": spec["heldout"], "gate": spec.get("heldout_gate", spec["gate"])}
             holdout_rows = pair(run, config, heldout_spec, baseline, winner, "heldout")
             state["heldout"] = control.assess(holdout_rows, spec)
+            if state["heldout"].get("resource_violations", {}).get("winner"):
+                raise RunError("Held-out winner exceeded a resource limit. See logs/heldout.")
         if "profile" in spec:
             winner["profile"] = capture_profile(config, spec, run / winner["id"], winner["commit"],
                                                 run / "logs" / winner["id"] / "final-profile")
         patch = git(run / "repo", "diff", "--binary", baseline["commit"], winner["commit"], "--")
-        name = "winner.patch" if state["paired"]["confirmed"] else "candidate.patch"
+        name = "winner.patch" if control.delivery_confirmed(state) else "candidate.patch"
         write_bytes(run / name, patch)
     state["finished"] = True
     state["finished_at"] = control.now()
@@ -414,6 +435,7 @@ def parse_arguments():
     start = sub.add_parser("start")
     start.add_argument("--idea", required=True)
     start.add_argument("--category", default="")
+    start.add_argument("--from", dest="from_iteration", help="branch from a feasible resource Pareto iteration")
     discard = sub.add_parser("discard")
     discard.add_argument("--reason", required=True)
     for action in ("baseline", "score", "status", "finish"):
@@ -439,7 +461,7 @@ def main():
         write_json(state_file, state)
     elif args.action == "status":
         state = read_json(state_file)
-    elif args.action in {"table", "show", "path", "dashboard", "report"}:
+    elif args.action in {"table", "show", "path", "pareto", "dashboard", "report"}:
         reporting.handle(args, run, read_json(state_file))
         return
     else:
@@ -455,7 +477,9 @@ def main():
             else:
                 config = Path(state["config"])
                 spec = read_config(config)
-                if fingerprints(config, spec) != state["fingerprints"]:
+                cache_file = run / "input-digests.json"
+                cache = {} if args.action == "finish" else load_digest_cache(cache_file)
+                if fingerprints(config, spec, cache) != state["fingerprints"]:
                     raise RunError("The config or frozen inputs changed. Restore them or start a new run.")
                 spec.update(state.get("overrides", {}))
                 state.setdefault("created_at", control.now())
@@ -465,8 +489,9 @@ def main():
                 else:
                     mutate(args, run, state, config, spec)
                 state["settings"] = control.settings(spec)
-                if fingerprints(config, spec) != state["fingerprints"]:
+                if fingerprints(config, spec, cache) != state["fingerprints"]:
                     raise RunError("The benchmark changed frozen inputs. The result was not saved.")
+                write_json(cache_file, cache)
             write_json(state_file, state)
             if args.action == "finish":
                 reporting.write_final(run, state)

@@ -130,7 +130,7 @@ def test_final_evaluation_serializes_claims_and_rejects_another_model(tmp_path, 
     assert study.finalize(run) == result and evaluations == [True]
 
 
-def test_interrupted_or_failed_test_never_opens_again(tmp_path, monkeypatch):
+def test_terminal_error_is_replayed_and_stale_claim_is_recoverable(tmp_path, monkeypatch):
     split, _, run, _ = setup_study(tmp_path)
     from bioopt_model import study
 
@@ -140,11 +140,28 @@ def test_interrupted_or_failed_test_never_opens_again(tmp_path, monkeypatch):
     monkeypatch.setattr(study, "evaluate", failed)
     result = study.finalize(run)
     assert result["status"] == "error" and "invalid held-out targets" in result["detail"]
-    monkeypatch.setattr(study, "fold_bytes", lambda *a: pytest.fail("test reread"))
-    assert study.finalize(run) == result
+    with monkeypatch.context() as m:
+        m.setattr(study, "fold_bytes", lambda *a: pytest.fail("test reread"))
+        assert study.finalize(run) == result
     # Reproduce the durable receipt left if a process died after the claim.
     with closing(sqlite3.connect(split / "test-receipt.sqlite3")) as db:
         db.execute("UPDATE evaluation SET result=NULL")
         db.commit()
-    with pytest.raises(ValueError, match="started"):
-        study.finalize(run)
+    assert study.finalize(run) == result
+
+
+def test_transient_error_preserves_test_binding_for_retry(tmp_path, monkeypatch):
+    split, config, run, _ = setup_study(tmp_path)
+    from bioopt_model import study
+    other = tmp_path / "other"
+    study.search(split, config, other)
+    with monkeypatch.context() as patch:
+        def interrupted(*args):
+            raise OSError("temporary device error")
+        patch.setattr(study, "evaluate", interrupted)
+        with pytest.raises(ValueError, match="retry the same frozen study"):
+            study.finalize(run)
+    with pytest.raises(ValueError, match="different frozen study"):
+        study.finalize(other)
+    result = study.finalize(run)
+    assert result["status"] == "pass" and study.finalize(run) == result

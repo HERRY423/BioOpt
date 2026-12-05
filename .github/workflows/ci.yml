@@ -82,6 +82,8 @@ jobs:
           grep -q 'auto_optimize/skills/auto-optimize-code/SKILL.md' "$RUNNER_TEMP/wheel.txt"
           grep -q 'auto_optimize/skills/bio-gates/SKILL.md' "$RUNNER_TEMP/wheel.txt"
           grep -q 'auto_optimize/skills/model-optimize/SKILL.md' "$RUNNER_TEMP/wheel.txt"
+          grep -q 'auto_optimize/skills/pipeline-optimize/workflows/main.nf' "$RUNNER_TEMP/wheel.txt"
+          grep -q 'bioopt_pipeline/cli.py' "$RUNNER_TEMP/wheel.txt"
           grep -q 'bioopt/data/manifest.json' "$RUNNER_TEMP/wheel.txt"
           if grep -E '/test_[a-z_]+\.py|__pycache__|make_fixture' "$RUNNER_TEMP/wheel.txt"; then
             exit 1
@@ -96,6 +98,7 @@ jobs:
           cd "$(mktemp -d)"
           "$RUNNER_TEMP/venv/bin/bioopt" prove table
           "$RUNNER_TEMP/venv/bin/bioopt" model split --help
+          "$RUNNER_TEMP/venv/bin/bioopt" pipeline profile --help
           "$RUNNER_TEMP/venv/bin/bioopt" fixture fetch de-search --dir fixtures
           "$tool" install
           test -f "$HOME/.claude/skills/auto-optimize-code/SKILL.md"
@@ -118,8 +121,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - name: Install the package and AnnData
-        run: python -m pip install . pytest anndata
+      - name: Install the package and biological gate dependencies
+        run: python -m pip install . pytest anndata scikit-learn pyarrow psutil
       - name: Install the bundled bcftools interface
         if: runner.os != 'Windows'
         run: python -m pip install pysam
@@ -141,6 +144,32 @@ jobs:
             auto-optimize doctor --client "$client"
             auto-optimize path --client "$client"
             auto-optimize uninstall --client "$client" --project
+          done
+
+  genome-workflows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Execute both workflow engines on a known VCF
+        env:
+          NXF_OFFLINE: "true"
+        run: |
+          python -m pip install '.[vcf]' 'snakemake==9.27.0'
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nextflow" https://github.com/nextflow-io/nextflow/releases/download/v25.10.4/nextflow-25.10.4-dist
+          echo "60db869a7618783e3ee60183a2b0c6c50ffc67221eabec60800b904991786aaa  $RUNNER_TEMP/nextflow" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/nextflow"
+          export PATH="$RUNNER_TEMP:$PATH"
+          python examples/genome-pipeline/make_fixture.py --sites 64 --out "$RUNNER_TEMP/inputs"
+          for engine in nextflow snakemake; do
+            bioopt pipeline tune --engine "$engine" --input "$RUNNER_TEMP/inputs" --rounds 1 \
+              --expected "$RUNNER_TEMP/inputs/small-truth.vcf.gz" --out "$RUNNER_TEMP/$engine-study"
           done
 
   dashboard:

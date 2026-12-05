@@ -3,7 +3,7 @@
 [![CI](https://github.com/HERRY423/BioOpt/actions/workflows/ci.yml/badge.svg)](https://github.com/HERRY423/BioOpt/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Codex, Antigravity and Claude Code on Windows, Ubuntu and macOS.** From this checkout, install the fork in a Python 3.11+ virtual environment with `python -m pip install .`. Choose the installation command for your client below.
+**Codex, Antigravity and Claude Code on Windows, Ubuntu and macOS.** From this checkout, install the fork in a Python 3.9+ virtual environment with `python -m pip install .`. Choose the installation command for your client below.
 
 | Client | Install a user skill | Invoke the installed skill |
 | --- | --- | --- |
@@ -13,7 +13,13 @@
 
 For a shared project install, add `--project`. For the portable runner in Claude Code on Ubuntu, explicitly install `auto-optimize install --client claude auto-optimize`. The client guide covers native plugins, discovery directories and verification. [Client and OS guide](docs/clients.md)
 
+## Genomic workflow optimization
+
+`bioopt pipeline tune` runs real Nextflow or Snakemake scatter–gather trials on indexed VCFs, checks complete records and compares runtime, task RSS and I/O. `bioopt pipeline profile` also reads traces and benchmarks from existing pipelines. For HG002, `pipeline lock` and `evaluate` connect local GIAB v5.0q small-variant and SV truth sets to pinned hap.py and Truvari engines with independent confident regions and stratified precision/recall gates. [Runnable workflow example](examples/genome-pipeline/README.md) · [Kernel and evaluation contracts](skills/pipeline-optimize/references/workflows.md)
+
 ## Computational biology gates
+
+BioOpt includes multi-seed ARI/NMI, nearest-neighbor fidelity, Moran’s I and spatial boundary checks, plus streaming Parquet/Arrow and SpatialData Zarr comparisons. The portable runner can optimize peak RSS, per-process NVIDIA VRAM, read/write bytes or elapsed time and display feasible runtime–resource Pareto fronts. [Statistical gates](skills/bio-gates/references/stochastic.md) · [Resource objectives](skills/auto-optimize/references/runner.md) · [Reproducible spatial example](examples/spatial-resources/README.md)
 
 The `bioopt` command compares keyed expression tables, AnnData files and normalized VCF calls. It can prove each gate against planted mistakes and fetch checksum-pinned inputs, including Scanpy's raw PBMC3k. Install the companion skill with `auto-optimize install --client codex bio-gates` (or choose `antigravity` or `claude`). Native plugins include the skill.
 
@@ -24,6 +30,8 @@ bioopt gate table fixtures/de-search.tsv result.tsv --key gene --numeric log2FC 
 ```
 
 中文指南列出了比较规则、可选依赖和留出集配置。可运行的示例使用两组基因 ID 互不重叠的输入。[生物学门禁指南](skills/bio-gates/references/gates.md) · [表格序列化示例](examples/bio-gates/README.md)
+
+The portable runner now reserves independent seeds for final confirmation and requires the paired effect to clear a predeclared significance threshold. AnnData, VCF and table comparisons support explicitly specified semantic checks. The review records a million-row spatial rerun, a bounded-memory AnnData comparison and corrections to earlier findings. [技术审阅与实测](docs/technical-review.md)
 
 ## Deep learning models
 

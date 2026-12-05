@@ -86,7 +86,19 @@ def group_means(values, inverse, counts):
     return means
 
 
-def quality(metric, targets, values, groups=None):
+def probabilities(values, space):
+    values = np.asarray(values, dtype=np.longdouble)
+    if space == "probability":
+        if np.any((values < 0) | (values > 1)):
+            raise ValueError("declared probabilities must lie in [0, 1]")
+        return values
+    if space != "logits":
+        raise ValueError("prediction space must be logits or probability")
+    z = np.exp(-np.abs(values))
+    return np.where(values >= 0, 1 / (1 + z), z / (1 + z))
+
+
+def units(targets, values, groups):
     numeric(targets)
     numeric(values)
     if targets.shape != values.shape or values.ndim not in (1, 2):
@@ -100,17 +112,64 @@ def quality(metric, targets, values, groups=None):
         if not np.array_equal(y, y[first][inverse]):
             raise ValueError("group-level scoring requires one target value per group and output")
         x, y = group_means(x, inverse, counts), y[first]
+    return y, x
+
+
+def quality(metric, targets, values, groups=None, prediction_space=None):
+    if metric == "auroc" and prediction_space and (groups is not None or prediction_space == "probability"):
+        values = probabilities(values, prediction_space)
+    y, x = units(targets, values, groups)
     scorer = {"auroc": binary_auc, "pearson": pearson}[metric]
     return [scorer(label, score) for label, score in zip(y.T, x.T)]
 
 
-def cluster_interval(metric, y, scores, groups, unit, repeats, seed):
+def additional_scores(metric, targets, values, groups, space):
+    if metric == "pearson":
+        y, x = units(targets, values, groups)
+        delta = np.abs(x.astype(np.longdouble) - y.astype(np.longdouble))
+        scale = np.max(delta, axis=0)
+        rmse = scale * np.sqrt(np.mean((delta / np.where(scale, scale, 1))**2, axis=0))
+        if not np.isfinite(rmse.astype(np.float64)).all():
+            raise UndefinedScore("RMSE exceeds the reportable range")
+        return {"rmse": rmse.astype(float).tolist()}
+    y, prob = units(targets, probabilities(values, space), groups)
+    _, ranking = units(targets, values if groups is None else probabilities(values, space), groups)
+    result = {"average_precision": [], "brier": [], "ece": []}
+    for target, p, scores in zip(y.T, prob.T, ranking.T):
+        order = np.argsort(-scores.astype(np.longdouble), kind="stable")
+        ranked, labels = scores[order], target[order]
+        ends = np.r_[np.flatnonzero(ranked[1:] != ranked[:-1]), len(labels)-1]
+        tp = np.cumsum(labels, dtype=np.float64)[ends]
+        if not tp[-1]:
+            raise UndefinedScore("average precision requires positives")
+        ap = np.sum(np.diff(np.r_[0, tp]) * tp / (ends + 1)) / tp[-1]
+        bins = np.minimum((p * 10).astype(int), 9)
+        residual = np.bincount(bins, weights=(p - target).astype(float), minlength=10)
+        result["average_precision"].append(float(ap))
+        result["brier"].append(float(np.mean((p - target)**2)))
+        result["ece"].append(float(np.abs(residual).sum() / len(p)))
+    return result
+
+
+def tolerances(metric, max_drop, limits):
+    allowed = {"rmse": 0.0} if metric == "pearson" else dict.fromkeys(("average_precision", "brier", "ece"), max_drop)
+    if not isinstance(limits, dict) or limits.keys() - allowed.keys():
+        raise ValueError(f"unknown quality tolerances for {metric}")
+    for key, v in limits.items():
+        if type(v) not in (int, float) or not np.isfinite(v) or v < 0 or (key != "rmse" and v > 1):
+            raise ValueError(f"invalid tolerance for {key}")
+    return {**allowed, **limits}
+
+
+def cluster_interval(metric, y, scores, groups, unit, repeats, seed, prediction_space=None):
     """Percentile interval for a frozen predictor, resampling independent groups."""
     _, first, inverse, counts = np.unique(groups, return_index=True, return_inverse=True, return_counts=True)
     members = np.split(np.argsort(inverse, kind="stable"), np.cumsum(counts)[:-1])
     if unit == "group":
         # quality() already checked label consistency within each group.
         y = y[first]
+        if metric == "auroc" and prediction_space:
+            scores = probabilities(scores, prediction_space)
         scores = group_means(scores, inverse, counts)[:, 0]
     rng = np.random.default_rng(seed)
     samples = []
@@ -134,7 +193,7 @@ def validate_drop(metric, drop):
         raise ValueError(f"max_drop for {metric} must be finite and in [0, {limit}]")
 
 
-def gate(expected, actual, metric=None, max_drop=None, targets=None, groups=None):
+def gate(expected, actual, metric=None, max_drop=None, targets=None, groups=None, *, limits=None, prediction_space="logits"):
     numeric(expected)
     numeric(actual)
     if expected.shape != actual.shape:
@@ -145,19 +204,29 @@ def gate(expected, actual, metric=None, max_drop=None, targets=None, groups=None
         same = expected.tobytes(order="C") == actual.tobytes(order="C")
         return {"passed": same, "mode": "exact", "reason": "identical" if same else "prediction bits differ"}
     validate_drop(metric, max_drop)
-    baseline = quality(metric, targets, expected, groups)
+    caps = tolerances(metric, max_drop, limits or {})
+    baseline = quality(metric, targets, expected, groups, prediction_space)
+    before = additional_scores(metric, targets, expected, groups, prediction_space)
     try:
-        candidate = quality(metric, targets, actual, groups)
+        candidate = quality(metric, targets, actual, groups, prediction_space)
+        after = additional_scores(metric, targets, actual, groups, prediction_space)
     except UndefinedScore as exc:
         return {"passed": False, "mode": metric, "baseline": baseline, "reason": str(exc)}
     drops = [a - b for a, b in zip(baseline, candidate)]
-    return {"passed": all(drop <= max_drop for drop in drops), "mode": metric, "baseline": baseline,
+    checks = {}
+    for name, cap in caps.items():
+        sign = 1 if name == "average_precision" else -1
+        losses = [sign * (a - b) for a, b in zip(before[name], after[name])]
+        checks[name] = {"baseline": before[name], "candidate": after[name], "degradation": losses,
+                        "limit": cap, "passed": all(v <= cap for v in losses)}
+    return {"passed": all(drop <= max_drop for drop in drops) and all(v["passed"] for v in checks.values()),
+            "quality_checks": checks, "mode": metric, "baseline": baseline,
             "candidate": candidate, "drop": drops, "max_drop": max_drop}
 
 
-def compare(expected_path, actual_path, targets_path=None, metric=None, max_drop=None, unit="sample"):
+def compare(expected_path, actual_path, targets_path=None, metric=None, max_drop=None, unit="sample", limits=None, prediction_space="logits"):
     if metric is None:
-        if targets_path is not None or max_drop is not None or unit != "sample":
+        if targets_path is not None or max_drop is not None or unit != "sample" or limits or prediction_space != "logits":
             raise ValueError("a statistical gate requires --metric, --targets and --max-drop together")
     else:
         if targets_path is None:
@@ -181,5 +250,5 @@ def compare(expected_path, actual_path, targets_path=None, metric=None, max_drop
             if label_groups is None:
                 raise ValueError("group scoring requires groups in the independent targets archive")
             groups = np.asarray(label_groups)[order]
-    return {**gate(expected, actual, metric, max_drop, targets, groups), "samples": len(ids),
+    return {**gate(expected, actual, metric, max_drop, targets, groups, limits=limits, prediction_space=prediction_space), "samples": len(ids),
             "scoring_units": len(set(groups)) if groups is not None else len(ids), "unit": unit}

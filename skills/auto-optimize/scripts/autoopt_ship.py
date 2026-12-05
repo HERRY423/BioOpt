@@ -3,7 +3,6 @@
 import hashlib
 import io
 import json
-import math
 import os
 import re
 import shutil
@@ -74,20 +73,8 @@ def complete_entries(state):
 
 
 def paired_confirmed(state):
-    paired = state.get("paired", {})
-    if "confirmed" in paired:
-        return paired["confirmed"] is True
-    rows = paired.get("runs", [])
-    gain = paired.get("median_paired_gain")
-    wins = paired.get("pairs_favoring_winner")
-    return (
-        len(rows) >= 6
-        and type(gain) in (int, float)
-        and math.isfinite(gain)
-        and gain > 0
-        and type(wins) is int
-        and len(rows) / 2 < wins <= len(rows)
-    )
+    from autoopt_control import delivery_confirmed
+    return delivery_confirmed(state)
 
 
 def committed_patch(repo, baseline, winner):

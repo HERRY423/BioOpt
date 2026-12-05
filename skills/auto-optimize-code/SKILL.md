@@ -1,5 +1,6 @@
 ---
 name: auto-optimize-code
+disable-model-invocation: true
 description: >-
   Claude Code on Linux. Optimize a function, script, command-line tool or library
   for runtime, memory or output size while checking its outputs. Start, inspect,

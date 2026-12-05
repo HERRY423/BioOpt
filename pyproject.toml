@@ -25,6 +25,14 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+anndata = ["anndata>=0.10", "h5py", "scipy", "zarr"]
+vcf = ["pysam>=0.22; sys_platform != 'win32'"]
+model = ["numpy", "torch>=2.0"]
+spatial = ["numpy", "scipy", "scikit-learn", "pyarrow", "zarr"]
+resources = ["psutil", "nvidia-ml-py"]
+bio-all = ["auto-optimize[anndata,vcf,model,spatial,resources]"]
+
 [project.urls]
 Homepage = "https://github.com/HERRY423/BioOpt"
 Issues = "https://github.com/HERRY423/BioOpt/issues"
@@ -42,14 +50,14 @@ dev = ["pytest"]
 path = "src/auto_optimize/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/auto_optimize", "skills/bio-gates/scripts/bioopt", "skills/model-optimize/scripts/bioopt_model"]
+packages = ["src/auto_optimize", "skills/bio-gates/scripts/bioopt", "skills/model-optimize/scripts/bioopt_model", "skills/pipeline-optimize/scripts/bioopt_pipeline"]
 
 # The skills ship inside the package, where `auto-optimize install` finds them.
 [tool.hatch.build.targets.wheel.force-include]
 "skills" = "auto_optimize/skills"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/", "skills/", "tests/", "examples/", "docs/codex-windows.md", "docs/clients.md", "README.md", "CHANGELOG.md", "LICENSE", ".claude-plugin/", ".codex-plugin/", ".antigravity-plugin/", ".agents/plugins/marketplace.json"]
+include = ["src/", "skills/", "tests/", "examples/", "docs/codex-windows.md", "docs/clients.md", "docs/technical-review.md", "README.md", "CHANGELOG.md", "LICENSE", ".claude-plugin/", ".codex-plugin/", ".antigravity-plugin/", ".agents/plugins/marketplace.json"]
 exclude = ["__pycache__", "*.pyc"]
 
 [tool.pytest.ini_options]

@@ -7,11 +7,13 @@ import re
 import statistics
 import subprocess
 import sys
-import tempfile
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Timer
+from autoopt_resources import pareto
+from autoopt_files import atomic_write
+from autoopt_control import delivery_confirmed, reviewed_record
 
 A_ID = re.compile(r"A[0-9]+\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
@@ -24,6 +26,7 @@ DEFAULT_FIELDS = ("id", "parent", "category", "title", "status", "median", "vs_b
 
 
 def register(sub):
+    sub.add_parser("pareto", help="Show resource medians, limits and nondominated iterations as JSON")
     table = sub.add_parser("table", help="List and filter optimization iterations")
     table.add_argument("--status", action="append", help="Filter by ok, error, discarded, active or pending")
     table.add_argument("--category", action="append", help="Filter by idea category")
@@ -43,7 +46,8 @@ def register(sub):
     dashboard.add_argument("--live", action="store_true", help="Serve a dashboard that polls for updates")
     dashboard.add_argument("--port", type=int, default=8765, help="Loopback port for --live (0 selects a free port)")
     dashboard.add_argument("--open", action="store_true", help="Open the dashboard in the default browser")
-    sub.add_parser("report", help="Write the Markdown report and static dashboard")
+    report = sub.add_parser("report", help="Write the Markdown report and static dashboard")
+    report.add_argument("--lang", choices=("en", "zh"), default="en", help="language of the Markdown report")
 
 
 def output_format(parser):
@@ -75,7 +79,7 @@ def settings_for(state):
             with Path(config).open(encoding="utf-8-sig") as stream:
                 spec = json.load(stream)
             return {key: spec[key] for key in (
-                "metric", "direction", "min_gain_pct", "noise_multiplier", "max_trials", "observe"
+                "metric", "direction", "min_gain_pct", "noise_multiplier", "max_trials", "observe", "resources"
             ) if key in spec}
         except (OSError, ValueError, TypeError):
             pass
@@ -269,18 +273,7 @@ def describe(details, settings):
 
 
 def write_text(path, contents):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
-        ) as stream:
-            temp = Path(stream.name)
-            stream.write(contents)
-        temp.replace(path)
-    finally:
-        if temp:
-            temp.unlink(missing_ok=True)
+    atomic_write(path, contents.encode("utf-8"))
 
 
 def final_markdown(run, state, rows, settings):
@@ -301,7 +294,7 @@ def final_markdown(run, state, rows, settings):
     if best and best["id"] != winner:
         lines.append(f"- Best measured median **{md(best['id'])}** ({md(best['median'])})")
     lines.extend(["", "## Paired validation", ""])
-    paired = state.get("paired")
+    paired = reviewed_record(state.get("paired"), settings)
     if paired:
         lines.extend(markdown_pair(paired))
     elif not state.get("finished"):
@@ -312,7 +305,14 @@ def final_markdown(run, state, rows, settings):
         lines.append("This run has no paired validation record.")
 
     if state.get("heldout"):
-        lines.extend(["", "## Held-out validation", "", *markdown_pair(state["heldout"])])
+        lines.extend(["", "## Held-out validation", "", *markdown_pair(reviewed_record(state["heldout"], settings))])
+
+    tradeoffs = pareto(rows, settings)
+    if tradeoffs:
+        fields = ["id", *tradeoffs["axes"], "eligible", "pareto"]
+        points = [{"id": p["id"], **p["costs"], "eligible": not p["violations"],
+                   "pareto": p["id"] in tradeoffs["front"]} for p in tradeoffs["points"]]
+        lines.extend(["", "## Resource trade-offs", "", render_table(points, fields, markdown=True)])
 
     hardware = state.get("hardware")
     if hardware:
@@ -338,9 +338,9 @@ def final_markdown(run, state, rows, settings):
             lines.extend(["", "## " + title, ""])
             lines.extend(markdown_records(state[key]))
     artifacts = ["[Dashboard](dashboard.html)", "[Run state](../state.json)"]
-    if (run / "winner.patch").is_file() and (not paired or paired.get("confirmed") is not False):
+    if (run / "winner.patch").is_file() and delivery_confirmed(state):
         artifacts.append("[Winner patch](../winner.patch)")
-    if (run / "candidate.patch").is_file() and paired and paired.get("confirmed") is False:
+    if (run / "candidate.patch").is_file() and not delivery_confirmed(state):
         artifacts.append("[Candidate patch](../candidate.patch)")
     lines.extend(["", "## Artifacts", "", *("- " + link for link in artifacts), ""])
     return "\n".join(lines)
@@ -357,9 +357,13 @@ def markdown_pair(paired):
         lines.append(f"- Median paired gain **{md(paired['median_paired_gain'])}**")
     rows = paired.get("runs") or []
     if paired.get("pairs_favoring_winner") is not None:
-        lines.append(f"- Pairs favoring selection **{md(paired['pairs_favoring_winner'])} / {len(rows)}**")
+        lines.append(f"- Pairs favoring selection **{md(paired['pairs_favoring_winner'])} / {paired.get('independent_seeds', len(rows))}**")
     if paired.get("p_value") is not None:
         lines.append(f"- Paired sign-test p-value **{md(paired['p_value'])}**")
+    if "alpha" in paired:
+        lines.append(f"- Independent seeds **{paired['independent_seeds']}**, two-sided alpha **{paired['alpha']}**")
+    if paired.get("basis") == "feasibility":
+        lines.append(f"- Feasibility sign-test p-value **{md(paired['feasibility_p_value'])}**")
     if paired.get("error"):
         lines.append(f"- Error {md(paired['error'])}")
     if rows:
@@ -433,9 +437,10 @@ def dashboard_data(run, state, *, embed_diffs):
         "settings": settings,
         "winner": winner,
         "frontier": frontier(rows, settings.get("direction")).get("id"),
+        "pareto": pareto(rows, settings),
         "path": [row["id"] for row in lineage(rows, winner)],
-        "paired": state.get("paired"),
-        "heldout": state.get("heldout"),
+        "paired": reviewed_record(state.get("paired"), settings),
+        "heldout": reviewed_record(state.get("heldout"), settings),
         "hardware": state.get("hardware", []),
         "ideas": state.get("ideas", []),
         "notes": [item for item in state.get("notes", []) if not item.get("id")],
@@ -451,13 +456,49 @@ def html_page(run, state, *, live=False):
     return DASHBOARD.replace("{LIVE}", "true" if live else "false").replace("{RUN_DATA}", payload)
 
 
-def write_final(run, state):
+def chinese_report(run, state, rows, settings):
+    winner = state.get("winner", "A0")
+    lines = [f"# 优化实验报告 · {md(run.name)}", "", f"主目标 `{md(settings.get('metric'))}`，"
+             f"优化方向 `{md(settings.get('direction'))}`，选中迭代 **{md(winner)}**。", "",
+             "## 配对确认", ""]
+    for key, title in (("paired", "确认数据"), ("heldout", "留出数据")):
+        result = reviewed_record(state.get(key), settings)
+        if not result:
+            continue
+        verdict = "通过" if result["confirmed"] else "未通过"
+        lines += [f"### {title}", "", f"结论 **{verdict}**，独立种子 {md(result.get('independent_seeds'))} 个，"
+                  f"主目标双侧符号检验 p = {md(result.get('p_value'))}，α = {md(result.get('alpha'))}。",
+                  f"基线中位数 {md(result.get('baseline_median'))}，候选中位数 {md(result.get('winner_median'))}。"]
+        if result.get("basis") == "feasibility":
+            lines.append(f"以资源上限达标为确认依据，配对检验 p = {md(result['feasibility_p_value'])}。")
+        if result.get("runs"):
+            lines += ["", render_table(result["runs"], ("seed", "baseline", "winner"), markdown=True)]
+        if result.get("observed"):
+            lines += ["", "配对资源观测", "", *markdown_records(result["observed"])]
+        if result.get("error"):
+            lines.append(md(result["error"]))
+    lines += ["", "## 迭代记录", "", render_table(rows, DEFAULT_FIELDS, markdown=True)]
+    archive = pareto(rows, settings)
+    if archive:
+        lines += ["", "## 资源帕累托前沿", "", "可行前沿为 " + "、".join(archive["front"]) + "。",
+                  "", render_table([{"id": p["id"], **p["costs"], "超限": p["violations"]} for p in archive["points"]],
+                                   ("id", *archive["axes"], "超限"), markdown=True)]
+    for key, title in (("hardware", "硬件"), ("ideas", "候选思路"), ("notes", "实验备注"),
+                       ("changes", "配置变动"), ("usage", "用量")):
+        if state.get(key):
+            lines += ["", "## " + title, "", *markdown_records(state[key])]
+    lines += ["", "[交互仪表盘](dashboard.html) · [完整实验记录](../state.json)", ""]
+    return "\n".join(lines)
+
+
+def write_final(run, state, lang="en"):
     output = run / "final"
-    report = output / "final-report.md"
+    report = output / ("final-report.zh.md" if lang == "zh" else "final-report.md")
     dashboard = output / "dashboard.html"
     settings = settings_for(state)
     rows = iteration_rows(state)
-    write_text(report, final_markdown(run, state, rows, settings))
+    renderer = chinese_report if lang == "zh" else final_markdown
+    write_text(report, renderer(run, state, rows, settings))
     write_text(dashboard, html_page(run, state))
     return report, dashboard
 
@@ -532,8 +573,11 @@ def print_text(value):
 
 def handle(args, run, state):
     action = args.action
+    if action == "pareto":
+        print(json.dumps(pareto(iteration_rows(state), settings_for(state)), indent=2))
+        return
     if action == "report":
-        for path in write_final(run, state):
+        for path in write_final(run, state, args.lang):
             print_text(path)
         return
     if action == "dashboard":
@@ -638,6 +682,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
     </div>
     <div id="chart"></div>
     <ul class="legend" id="legend"></ul>
+  </section>
+  <section id="resource-panel" hidden>
+    <div class="head"><h2>Runtime and resource trade-offs</h2>
+      <label>Resource <select id="resource-axis"></select></label></div>
+    <div id="resource-plot"></div><div class="table-wrap" id="resource-table"></div>
   </section>
   <div class="split">
     <section><h2>Search tree</h2><ul class="tree" id="tree"></ul></section>
@@ -800,6 +849,59 @@ function chart() {
     legend.append(item);
   });
 }
+function resourcePlot() {
+  const result = data.pareto || {};
+  const names = Object.keys(result.versus_time || {});
+  byId("resource-panel").hidden = !names.length;
+  if (!names.length) return;
+  const axis = byId("resource-axis");
+  const labels = {peak_rss_bytes: "Peak RSS", peak_vram_bytes: "Peak VRAM",
+    read_bytes: "Read I/O", write_bytes: "Write I/O"};
+  const key = names.includes(axis.value) ? axis.value : names[0];
+  axis.replaceChildren(...names.map(k => {
+    const option = node("option", labels[k]);
+    option.value = k;
+    return option;
+  }));
+  axis.value = key;
+  const points = result.points;
+  const host = byId("resource-plot");
+  const table = byId("resource-table");
+  if (!points.length) {
+    host.replaceChildren(node("p", "Waiting for gate-passing measurements."));
+    table.replaceChildren();
+    return;
+  }
+  const front = result.versus_time[key];
+  const xmax = Math.max(...points.map(p => p.costs.wall_seconds)) || 1;
+  const ymax = Math.max(...points.map(p => p.costs[key])) || 1048576;
+  const x = p => 85 + 685 * p.costs.wall_seconds / xmax;
+  const y = p => 185 - 145 * p.costs[key] / ymax;
+  const fig = svg("svg", {viewBox:"0 0 830 233", class:"chart", role:"img",
+    "aria-label":"Runtime and " + labels[key] + " with pairwise Pareto frontier"});
+  for (let i = 0; i <= 4; i++) {
+    const yy = 185 - i * 145 / 4;
+    fig.append(svg("line", {x1:85, x2:775, y1:yy, y2:yy, stroke:"#dce3ec"}),
+      svg("text", {x:79, y:yy+4, "text-anchor":"end", "font-size":11}, format(ymax*i/4/1048576)),
+      svg("text", {x:85+685*i/4, y:202, "text-anchor":"middle", "font-size":11}, format(xmax*i/4)));
+  }
+  fig.append(svg("text", {x:85,y:19}, labels[key] + " (MiB)"),
+    svg("text", {x:430,y:226,"text-anchor":"middle"}, "Wall time (s)"));
+  const line = points.filter(p => front.includes(p.id)).sort((a,b) => x(a)-x(b));
+  fig.append(svg("polyline", {points:line.map(p => x(p)+","+y(p)).join(" "),
+    fill:"none",stroke:"#17766d","stroke-width":2}));
+  points.forEach(p => {
+    const color = Object.keys(p.violations).length ? "#9f433c" : front.includes(p.id) ? "#17766d" : "#808b9b";
+    const mark = svg("circle", {cx:x(p),cy:y(p),r:6,fill:color});
+    mark.append(svg("title", {}, p.id + " · " + format(p.costs[key]) + " bytes"));
+    mark.addEventListener("click", () => selectIteration(p.id));
+    fig.append(mark);
+  });
+  host.replaceChildren(fig);
+  table.replaceChildren(makeTable(["Iteration", "Wall time (s)", labels[key] + " (MiB)", "Status"],
+    points.map(p => [iterationButton(rowFor(p.id)), format(p.costs.wall_seconds), format(p.costs[key]/1048576),
+      Object.keys(p.violations).length ? "Over limit" : front.includes(p.id) ? "Pareto" : "Dominated"])));
+}
 function tree() {
   const depths = new Map();
   byId("tree").replaceChildren(...data.rows.map(row => {
@@ -916,6 +1018,7 @@ function selectIteration(id, chartSelected = false) {
   reveal(id);
 }
 function pairedPanel(id, title, paired) {
+  if (paired && !Object.keys(paired).length) paired = null;
   const host = byId(id);
   host.hidden = !paired;
   if (!paired) return;
@@ -931,7 +1034,7 @@ function pairedPanel(id, title, paired) {
   if (hasNumber(paired.p_value)) summary.push("Sign-test p " + format(paired.p_value));
   const rows = paired.runs || [];
   if (hasNumber(paired.pairs_favoring_winner)) {
-    summary.push(paired.pairs_favoring_winner + " / " + rows.length + " pairs favor selected");
+    summary.push(paired.pairs_favoring_winner + " / " + (paired.independent_seeds || rows.length) + " seeds favor selected");
   }
   if (summary.length) host.append(node("p", summary.join(" · ")));
   if (paired.error) host.append(node("p", paired.error));
@@ -993,6 +1096,7 @@ function refreshView() {
   if (!rowFor(selected)) selected = data.winner;
   overview();
   chart();
+  resourcePlot();
   tree();
   fillFilter("status", data.rows.map(row => row.status));
   fillFilter("category", data.rows.map(groupFor));
@@ -1002,6 +1106,7 @@ function refreshView() {
 }
 
 byId("log").addEventListener("change", chart);
+byId("resource-axis").addEventListener("change", resourcePlot);
 byId("status").addEventListener("change", iterations);
 byId("category").addEventListener("change", iterations);
 refreshView();

@@ -7,3 +7,4 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 sys.path.insert(0, os.path.join(ROOT, 'skills', 'bio-gates', 'scripts'))
 sys.path.insert(0, os.path.join(ROOT, 'skills', 'model-optimize', 'scripts'))
+sys.path.insert(0, os.path.join(ROOT, 'skills', 'pipeline-optimize', 'scripts'))

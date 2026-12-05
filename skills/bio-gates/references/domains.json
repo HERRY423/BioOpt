@@ -1,0 +1,22 @@
+{
+  "seeds": [
+    11,
+    23,
+    37,
+    41,
+    53,
+    67,
+    79,
+    83
+  ],
+  "confidence": 0.95,
+  "metrics": {
+    "boundary": {
+      "min": 0.9
+    },
+    "moran": {
+      "max_delta": 0.05
+    }
+  },
+  "graph": "graph.npz"
+}

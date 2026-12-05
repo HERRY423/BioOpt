@@ -2,7 +2,7 @@
 
 The baseline writes a tab-separated table with quotes around every field. The objective is output bytes. The table gate checks gene identifiers, group labels, log2 fold changes and adjusted p-values. A separate final gate uses different genes and includes a high-precision decimal.
 
-From this checkout, install the package in a Python 3.11+ environment with `python -m pip install .`. Materialize the two bundled fixtures into a new spec directory outside the checkout. Copy the example's `config.json` and `driver.py` into that directory. The following commands use a sibling directory named `bio-spec`.
+From this checkout, install the package in a Python 3.9+ environment with `python -m pip install .`. Materialize the two bundled fixtures into a new spec directory outside the checkout. Copy the example's `config.json` and `driver.py` into that directory. The following commands use a sibling directory named `bio-spec`.
 
 ```console
 bioopt fixture fetch de-search --dir ../bio-spec

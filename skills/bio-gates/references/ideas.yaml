@@ -12,8 +12,12 @@
   check: Include lowercase, ambiguous symbols and the workload's empty-input case.
 - category: IO
   profile: Most time goes to loading columns or matrix blocks that are not consumed.
-  try: Select columns on read or read cell blocks from a backed h5ad file.
-  check: Preserve category metadata, missing values and the final partial block.
+  try: Project Parquet/Arrow columns, stream bounded record batches or align Zarr reads with storage chunks.
+  check: Preserve category metadata, coordinates, nulls and the final partial block. Measure wall time, peak RSS and I/O on the same cache conditions.
+- category: IO
+  profile: Repeated materialization of a read-only dense array exhausts resident memory.
+  try: Benchmark a read-only mmap or backed array and scan contiguous slices with bounded intermediate storage.
+  check: Verify axes, dtype and boundary slices. Record page-cache state and compare physical reads as well as RSS.
 - category: PARALLEL
   profile: Independent samples queue behind a single CPU-bound aggregation.
   try: Partition by sample and merge results in a fixed order.

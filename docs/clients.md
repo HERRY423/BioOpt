@@ -1,6 +1,6 @@
 # 在 Codex、Antigravity 和 Claude Code 中使用 BioOpt
 
-三个客户端在 Windows、Ubuntu 和 macOS 上都可以运行便携技能 `auto-optimize`。它依赖 Python 3.11+ 和 Git，使用本机文件锁、独立 Git 工作树和参数数组启动基准程序。Windows 可以使用 Git for Windows，macOS 可以使用 Xcode Command Line Tools 提供的 Git。CPU 工作负载仅需要 Python 和 Git。NVIDIA 监控按需启用。
+三个客户端在 Windows、Ubuntu 和 macOS 上都可以运行便携技能 `auto-optimize`。它依赖 Python 3.9+ 和 Git，使用本机文件锁、独立 Git 工作树和参数数组启动基准程序。Windows 可以使用 Git for Windows，macOS 可以使用 Xcode Command Line Tools 提供的 Git。CPU 工作负载仅需要 Python 和 Git。NVIDIA 监控按需启用。
 
 ## 安装到客户端
 
@@ -17,6 +17,10 @@ Codex 和 Antigravity 共用同一项目里的技能副本。安装一次即可�
 Claude Code 在 Ubuntu 上默认使用原有的 `auto-optimize-code`（Python 3.9+、Git、tar）。在 Windows 和 macOS 上默认使用便携技能。希望在三个系统上运行同一种工作流时，可在 Claude Code 中显式安装 `auto-optimize install --client claude auto-optimize`。复查旧实验时使用创建该实验的运行器。便携实验根目录含 `state.json`，原有 Linux 实验含 `autooptimize/config.json`。
 
 计算生物学门禁可以独立安装。使用 `auto-optimize install --client codex bio-gates`，或将客户端名换成 `antigravity` 或 `claude`。用 `auto-optimize doctor --client codex bio-gates` 可检查解释器和可选的 AnnData、VCF 依赖。原生插件直接提供 `bio-gates`。[门禁、数据清单和接线方式](../skills/bio-gates/references/gates.md)
+
+源码安装可按用途选择依赖。例如 `python -m pip install ".[anndata,spatial,resources]"` 安装矩阵、列式数据与资源采集所需库。另有 `model`、`vcf` 和 `bio-all`。Windows 的 VCF 规范化可调用 WSL 中的 bcftools。
+
+基因组区间核与工作流实验使用 `pipeline-optimize`。三个客户端都可通过安装器选择该技能，例如 `auto-optimize install --client codex pipeline-optimize`。运行 `auto-optimize doctor --client codex pipeline-optimize` 可检查 pysam、工作流引擎和 Docker。[流程调优示例](../examples/genome-pipeline/README.md)
 
 深度学习模型实验使用 `model-optimize`。通过 Python 安装器运行 `auto-optimize install --client codex model-optimize`，或替换为所用客户端。运行 `auto-optimize doctor --client codex model-optimize` 可检查 NumPy 和 PyTorch。三个原生插件均包含该技能。[模型划分、训练与最终评估](../skills/model-optimize/references/studies.md)
 
@@ -42,4 +46,7 @@ auto-optimize doctor --client codex
 | Antigravity | `agy plugin validate .`，然后 `agy plugin install .`。App 和 IDE 也支持将插件目录放入 `.agents/plugins/` 或 `~/.gemini/config/plugins/`。 | `/auto-optimize` |
 | Claude Code | 会话中运行 `/plugin marketplace add ./`，然后 `/plugin install auto-optimize@auto-optimize`。 | `/auto-optimize:auto-optimize` |
 
-通过客户端原生插件管理器安装时，用该管理器查看启用状态和卸载。通过 Python 安装器安装时，用相同的 `--client` 和安装目录选项执行 `auto-optimize uninstall`。[Codex 插件](https://developers.openai.com/plugins/build/plugins) · [Antigravity 插件](https://antigravity.google/docs/plugins/) · [Claude Code 插件](https://code.claude.com/docs/en/plugins)
+安装器会检查 Codex 插件缓存、Antigravity 用户与项目插件目录，以及 Claude Code 的插件回执。
+`list` 与 `doctor` 能核实本地技能文件，当前会话是否启用由对应客户端的插件管理器确认。Codex 清单列出三个跨平台技能。Claude Code 和 Antigravity 的清单会额外发现默认的 `skills/` 目录，经典 Linux 技能使用手动调用标记，可显式输入旧命令。
+
+原生插件通过各自管理器卸载。Python 安装使用相同的 `--client` 和目录选项执行 `auto-optimize uninstall`。省略技能名时仅卸载运行器，卸载伴随技能需要显式指定 `bio-gates`、`model-optimize` 或 `pipeline-optimize`。[Codex 插件](https://developers.openai.com/plugins/build/plugins) · [Antigravity 插件](https://antigravity.google/docs/plugins/) · [Claude Code 插件](https://code.claude.com/docs/en/plugins)

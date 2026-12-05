@@ -6,10 +6,12 @@ description: Optimize runtime, peak memory, throughput or output size with repro
 # Auto Optimize
 
 Adapted from [Jacob Schreiber's auto-optimize](https://github.com/jmschrei/auto-optimize).
-Resolve `scripts/autoopt.py` relative to the **loaded** `SKILL.md`, including for plugin and project installs. Run it with Python 3.11+ and Git. Read `references/runner.md` for commands, benchmark configuration and delivery.
+Resolve `scripts/autoopt.py` relative to the **loaded** `SKILL.md`, including for plugin and project installs. Run it with Python 3.9+ and Git. Read `references/runner.md` for commands, benchmark configuration and delivery.
 
 For expression tables, AnnData and VCF, use the companion `bio-gates` skill or the installed `bioopt` command to select and prove a strict gate. Its fixture catalog supplies checksum-pinned inputs. Use `heldout_gate` with `heldout` when the final input has its own expected output.
 Match biological bottlenecks in the measured profile to the companion skill's `references/ideas.yaml` and carry the suggested output check into the trial.
+
+For memory or I/O bottlenecks, configure native process measurements, choose the limiting cost as the objective and specify any resource caps. Inspect the feasible Pareto front before choosing the next parent. Try sparse reductions, streaming blocks, memory mapping, Zarr chunk alignment and Arrow column projection where they address the measured cost. Check output equivalence on every candidate.
 
 Use the `model-optimize` skill for grouped deep-learning studies, validation-only architecture and inference selection, and a single sealed test evaluation. For code changes to existing models, its `bioopt model compare` command accepts prediction artifacts from a frozen driver.
 

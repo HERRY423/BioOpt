@@ -344,7 +344,7 @@ def test_doctor_checks_the_python3_on_path(home, capsys):
 	out = capsys.readouterr().out
 
 	name = cli.default_skill('claude')
-	requirement = 'python3 3.9' if name == cli.CLASSIC else 'Python 3.11'
+	requirement = 'python3 3.9' if name == cli.CLASSIC else 'Python 3.9'
 	assert requirement + ' or later on PATH' in out
 	assert 'installed skills: none' in out
 	assert code == 1

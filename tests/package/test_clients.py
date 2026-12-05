@@ -94,12 +94,11 @@ def test_native_plugin_entries():
     agy = json.loads((root / '.antigravity-plugin/plugin.json').read_text())
     assert codex['name'] == plugin['name'] == agy['name'] == 'bioopt'
     assert codex['version'] == agy['version'] == __version__
-    assert {Path(path).name for path in codex['skills']} == {'auto-optimize', 'bio-gates', 'model-optimize'}
+    assert {Path(path).name for path in codex['skills']} == {'auto-optimize', 'bio-gates', 'model-optimize', 'pipeline-optimize'}
     assert all((source / path / 'SKILL.md').is_file() for path in codex['skills'])
     assert (root / 'skills/auto-optimize/scripts/autoopt.py').is_file()
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason='portable runner requires Python 3.11+')
 @pytest.mark.parametrize('client', cli.CLIENTS)
 def test_installed_portable_search(project, client, capsys, monkeypatch):
     # Exercise Claude's portable skill explicitly on Linux. Native defaults for all

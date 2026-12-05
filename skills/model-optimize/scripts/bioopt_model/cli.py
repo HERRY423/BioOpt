@@ -18,6 +18,8 @@ def parser():
     split.add_argument("--group", required=True, help="subject, chromosome or precomputed cluster column")
     split.add_argument("--validation-group", action="append", default=[])
     split.add_argument("--test-group", action="append", default=[])
+    split.add_argument("--block-by", action="append", default=[], help="keep groups linked by this cluster column together")
+    split.add_argument("--stratify", help="balance group sizes and cover each categorical level in every fold")
     split.add_argument("--seed", type=int, default=17)
     split.add_argument("--out", required=True, type=Path)
     search = actions.add_parser("search", help="train MLP candidates and benchmark eligible inference profiles")
@@ -38,17 +40,23 @@ def parser():
     compare.add_argument("--targets", type=Path, help="independently frozen NPZ containing observed targets")
     compare.add_argument("--max-drop", type=float)
     compare.add_argument("--unit", choices=("sample", "group"), default="sample")
+    compare.add_argument("--prediction-space", choices=("logits", "probability"), default="logits")
+    for name in ("rmse", "brier", "ece", "average-precision"):
+        compare.add_argument("--max-" + name + ("-drop" if name == "average-precision" else "-increase"),
+                             type=float, dest="limit_" + name.replace("-", "_"))
     return top
 
 
 def execute(args):
     if args.action == "split":
-        manifest = data.split(args.table, args.out, args.id, args.group, args.seed, args.validation_group, args.test_group)
+        manifest = data.split(args.table, args.out, args.id, args.group, args.seed, args.validation_group, args.test_group, args.stratify, args.block_by)
         return {"split": str(args.out.resolve()), "folds": {k: {"samples": v["rows"], "groups": len(v["groups"])}
                                                             for k, v in manifest["folds"].items()}}
     if args.action == "compare":
         from .metrics import compare
-        result = compare(args.expected, args.actual, args.targets, args.metric, args.max_drop, args.unit)
+        result = compare(args.expected, args.actual, args.targets, args.metric, args.max_drop, args.unit,
+                         {k[6:]: v for k, v in vars(args).items() if k.startswith("limit_") and v is not None},
+                         args.prediction_space)
         return {"status": "pass" if result["passed"] else "different", **result}
     from . import study
     if args.action == "search":

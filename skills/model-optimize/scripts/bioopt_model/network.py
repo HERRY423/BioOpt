@@ -1,4 +1,4 @@
-"""CPU training and measured inference for tabular PyTorch MLPs."""
+"""Device-aware training and measured inference for tabular PyTorch MLPs."""
 
 import math
 import os
@@ -6,10 +6,13 @@ import random
 import time
 
 import numpy as np
+
+# Set before importing the CUDA runtime in every BioOpt entry point.
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import torch
 from torch import nn
 
-from .metrics import UndefinedScore, gate, quality, validate_drop
+from .metrics import UndefinedScore, gate, quality, tolerances, validate_drop
 
 
 def positive(value, name):
@@ -31,15 +34,17 @@ def sequence(obj, name):
 
 def settings(spec, manifest):
     options(spec, ("task", "features", "target", "unit", "seeds", "epochs", "patience", "threads",
-                   "candidates", "inference", "bootstrap_repeats"), "study")
+                   "candidates", "inference", "bootstrap_repeats", "training_device", "baseline_min_gain"), "study")
     if spec.get("task") not in ("binary", "regression"):
         raise ValueError("task must be binary or regression")
     features = sequence(spec.get("features"), "features")
     target = spec.get("target")
-    identifiers = {manifest["id"], manifest["group"]}
-    if (not isinstance(target, str) or not target or target in identifiers
+    targets = target if isinstance(target, list) else [target]
+    identifiers = {manifest["id"], manifest["group"], *manifest.get("block_by", [])}
+    if (not targets or not all(isinstance(t, str) and t.strip() for t in targets) or len(targets) != len(set(targets))
+            or isinstance(target, list) and len(targets) < 2 or identifiers.intersection(targets)
             or not all(isinstance(f, str) and f for f in features) or len(set(features)) != len(features)
-            or set(features).intersection(identifiers | {target})):
+            or set(features).intersection(identifiers | set(targets))):
         raise ValueError("declare distinct feature names, separate from the target, sample ID and group")
     if spec.setdefault("unit", "sample") not in ("sample", "group"):
         raise ValueError("unit must be sample or group")
@@ -48,12 +53,16 @@ def settings(spec, manifest):
         raise ValueError("seeds must be distinct 32-bit unsigned integers")
     for name, default in (("epochs", 25), ("patience", 5), ("threads", 1)):
         positive(spec.setdefault(name, default), name)
+    if "baseline_min_gain" in spec:
+        margin = spec["baseline_min_gain"]
+        if type(margin) not in (int, float) or not math.isfinite(margin) or margin < 0:
+            raise ValueError("baseline_min_gain must be finite and nonnegative")
     repeats = spec.setdefault("bootstrap_repeats", 0)
     if type(repeats) is not int or repeats < 0:
         raise ValueError("bootstrap_repeats must be a nonnegative integer")
     names = set()
     for c in sequence(spec.get("candidates"), "candidates"):
-        options(c, ("name", "hidden", "lr", "batch_size"), "candidate")
+        options(c, ("name", "hidden", "lr", "batch_size", "dropout", "layer_norm", "weight_decay"), "candidate")
         name = c.get("name")
         if not isinstance(name, str) or not name.strip() or name in names:
             raise ValueError("candidate names must be unique nonempty strings")
@@ -64,8 +73,14 @@ def settings(spec, manifest):
         if type(lr) not in (int, float) or not math.isfinite(lr) or lr <= 0:
             raise ValueError("lr must be finite and positive")
         positive(c.setdefault("batch_size", 64), "training batch_size")
+        for key in ("weight_decay", "dropout"):
+            v = c.setdefault(key, 0.0)
+            if type(v) not in (int, float) or not math.isfinite(v) or v < 0 or (key == "dropout" and v >= 1):
+                raise ValueError(f"invalid {key}")
+        if type(c.setdefault("layer_norm", False)) is not bool:
+            raise ValueError("layer_norm must be boolean")
     bench = spec.setdefault("inference", {})
-    options(bench, ("batch_sizes", "precisions", "device", "warmup", "repeats", "max_drop"), "inference")
+    options(bench, ("batch_sizes", "precisions", "device", "warmup", "repeats", "max_drop", "quality_limits"), "inference")
     for batch in sequence(bench.setdefault("batch_sizes", [64]), "inference batch_sizes"):
         positive(batch, "inference batch size")
     for precision in sequence(bench.setdefault("precisions", ["fp32"]), "precisions"):
@@ -73,23 +88,27 @@ def settings(spec, manifest):
             raise ValueError("inference precision must be fp32 or bf16")
     if bench.setdefault("device", "cpu") not in ("cpu", "cuda"):
         raise ValueError("inference device must be cpu or cuda")
+    if spec.setdefault("training_device", bench["device"]) not in ("cpu", "cuda"):
+        raise ValueError("training_device must be cpu or cuda")
     for name, default in (("warmup", 2), ("repeats", 7)):
         positive(bench.setdefault(name, default), name)
     metric = "auroc" if spec["task"] == "binary" else "pearson"
     if "max_drop" in bench:
         validate_drop(metric, bench["max_drop"])
+        tolerances(metric, bench["max_drop"], bench.get("quality_limits", {}))
+    elif "quality_limits" in bench:
+        raise ValueError("quality_limits requires an inference max_drop")
     return metric
 
 
-def configure(spec):
+def configure(spec, training=False):
     device = spec["inference"]["device"]
-    if device == "cuda":
-        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    if device == "cuda" or training and spec.get("training_device") == "cuda":
         if not torch.cuda.is_available():
-            raise ValueError("CUDA inference requested but CUDA is unavailable")
+            raise ValueError("CUDA requested but CUDA is unavailable")
     torch.set_num_threads(spec["threads"])
     torch.use_deterministic_algorithms(True)
-    if device == "cuda":
+    if device == "cuda" or training and spec.get("training_device") == "cuda":
         torch.backends.cudnn.benchmark = False
     return torch.device(device)
 
@@ -127,7 +146,9 @@ def transform(x, stats):
 
 
 def labels(rows, spec):
-    y = np.array([float(row[spec["target"]]) for row in rows], dtype=np.float64)
+    target = spec["target"]
+    y = np.array([[float(row[k]) for k in target] if isinstance(target, list) else float(row[target])
+                  for row in rows], dtype=np.float64)
     if not np.isfinite(y).all() or not np.isfinite(y.astype(np.float32)).all():
         raise ValueError("targets must be finite and representable in training precision")
     if spec["task"] == "binary" and not np.isin(y, (0, 1)).all():
@@ -135,18 +156,25 @@ def labels(rows, spec):
     return y
 
 
-def build(width, hidden):
+def build(width, hidden, outputs=1, dropout=0, layer_norm=False):
     modules = []
     for next_width in hidden:
-        modules.extend([nn.Linear(width, next_width), nn.ReLU()])
+        modules.append(nn.Linear(width, next_width))
+        if layer_norm:
+            modules.append(nn.LayerNorm(next_width))
+        modules.append(nn.ReLU())
+        if dropout:
+            modules.append(nn.Dropout(dropout))
         width = next_width
-    return nn.Sequential(*modules, nn.Linear(width, 1)).float()
+    return nn.Sequential(*modules, nn.Linear(width, outputs)).float()
 
 
 @torch.inference_mode()
 def forward(model, x, batch, precision):
     with torch.autocast(device_type=x.device.type, dtype=torch.bfloat16, enabled=precision == "bf16"):
-        output = torch.cat([model(block).reshape(-1) for block in x.split(batch)])
+        output = torch.cat([model(block) for block in x.split(batch)])
+        if output.shape[1] == 1:
+            output = output[:, 0]
     if precision == "bf16" and output.dtype != torch.bfloat16:
         raise ValueError("the backend did not produce the requested BF16 output")
     return output.float()
@@ -160,35 +188,36 @@ def fit(candidate, seed, spec, metric, train_x, train_y, val_x, val_y, groups):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    model = build(train_x.shape[1], candidate["hidden"])
-    optimizer = torch.optim.Adam(model.parameters(), lr=candidate["lr"])
+    outputs = 1 if train_y.ndim == 1 else train_y.shape[1]
+    model = build(train_x.shape[1], candidate["hidden"], outputs,
+                  candidate.get("dropout", 0), candidate.get("layer_norm", False)).to(train_x.device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=candidate["lr"], weight_decay=candidate.get("weight_decay", 0))
     loss_fn = nn.BCEWithLogitsLoss() if spec["task"] == "binary" else nn.MSELoss()
     best_score, best_epoch, weights = None, 0, None
     history = []
     for epoch in range(1, spec["epochs"] + 1):
         model.train()
-        for idx in torch.randperm(len(train_x)).split(candidate["batch_size"]):
+        for idx in torch.randperm(len(train_x), device=train_x.device).split(candidate["batch_size"]):
             optimizer.zero_grad(set_to_none=True)
-            loss = loss_fn(model(train_x[idx]).reshape(-1), train_y[idx])
+            loss = loss_fn(model(train_x[idx]).reshape_as(train_y[idx]), train_y[idx])
             if not torch.isfinite(loss):
                 return {"seed": seed, "best_epoch": 0, "validation_score": None, "history": history,
                         "reason": f"nonfinite training loss at epoch {epoch}"}, None
             loss.backward()
             optimizer.step()
         model.eval()
-        output = forward(model, val_x, spec["inference"]["batch_sizes"][0], "fp32").numpy()
+        output = forward(model, val_x, spec["inference"]["batch_sizes"][0], "fp32").cpu().numpy()
         if not np.isfinite(output).all():
             return {"seed": seed, "best_epoch": 0, "validation_score": None, "history": history,
                     "reason": f"nonfinite validation predictions at epoch {epoch}"}, None
         try:
-            score = quality(metric, val_y, output, groups)[0]
+            score = float(np.mean(quality(metric, val_y, output, groups, "logits")))
         except UndefinedScore:
             score = None
         history.append(score)
         if score is not None and (best_score is None or score > best_score):
             best_score, best_epoch = score, epoch
-            if seed == spec["seeds"][0]:
-                weights = {k: v.detach().numpy().copy() for k, v in model.state_dict().items()}
+            weights = {k: v.detach().cpu().numpy().copy() for k, v in model.state_dict().items()}
         if epoch - best_epoch >= spec["patience"]:
             break
     return {"seed": seed, "best_epoch": best_epoch, "validation_score": best_score, "history": history}, weights
@@ -202,11 +231,11 @@ def policies(config):
 
 def prediction_gate(ref, actual, y, groups, metric, config):
     if "max_drop" in config:
-        return gate(ref, actual, metric, config["max_drop"], y, groups)
+        return gate(ref, actual, metric, config["max_drop"], y, groups, limits=config.get("quality_limits"))
     return gate(ref, actual)
 
 
-def benchmark(model, x, y, groups, metric, config):
+def benchmark(model, x, y, groups, metric, config, baseline_check=None):
     candidates = policies(config)
     reference = predict(model, x, candidates[0])
     profiles, runnable = [], []
@@ -218,6 +247,9 @@ def benchmark(model, x, y, groups, metric, config):
                 raise ValueError("this CUDA device does not support BF16")
             output = predict(model, x, policy)
             profile["gate"] = prediction_gate(reference, output, y, groups, metric, config)
+            if baseline_check is not None:
+                profile["simple_baselines"] = baseline_check(output)
+                profile["gate"]["passed"] &= profile["simple_baselines"]["passed"]
             for _ in range(config["warmup"]):
                 forward(model, x, policy["batch_size"], policy["precision"])
         except (ValueError, RuntimeError) as exc:

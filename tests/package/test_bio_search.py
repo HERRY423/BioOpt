@@ -34,7 +34,6 @@ def test_companion_skill_installs_and_runs_without_package_or_extras(tmp_path, c
     assert missing.returncode == 2 and "requires anndata" in json.loads(missing.stdout)["detail"]
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="portable runner requires Python 3.11+")
 @pytest.mark.parametrize("lossy", [False, True], ids=["lossless-wins", "holdout-rejects"])
 def test_table_example_search(tmp_path, lossy):
     example = Path(ROOT) / "examples/bio-gates"
@@ -61,6 +60,7 @@ def test_table_example_search(tmp_path, lossy):
     original = source.read_text(encoding="utf-8")
     action("init", "--file", source, "--config", spec / "config.json")
     action("baseline")
+    (search / "input-digests.json").write_bytes(b"incomplete cache")
     action("start", "--idea", "Drop a result row")
     tree = search / "A1"
     (tree / source.name).write_text(original.replace('writer.writerows(csv.reader(src, delimiter="\\t"))',
@@ -89,9 +89,19 @@ def test_table_example_search(tmp_path, lossy):
         assert not action("status")["finished"] and not (search / "winner.patch").exists()
         observed = json.loads((search / "logs/heldout/winner/gate.stdout.log").read_text())
         assert observed["status"] == "different" and "H013" in observed["detail"]
+        assert run(sys.executable, runner, "--run", search, "ship", "--mode", "patch", env=env, check=False).returncode != 0
     else:
         final = action("finish")
         assert final["winner"] == "A2" and final["paired"]["confirmed"] and final["heldout"]["confirmed"]
         assert (search / "winner.patch").is_file()
         for side in ("baseline", "winner"):
             assert json.loads((search / f"logs/heldout/{side}/gate.stdout.log").read_text())["rows"] == 5
+        run(sys.executable, runner, "--run", search, "report", "--lang", "zh", env=env)
+        assert "留出数据" in (search / "final/final-report.zh.md").read_text(encoding="utf-8")
+        output = tmp_path / "delivered.patch"
+        args = ["ship", "--mode", "patch", "--output", output]
+        preview = action(*args)
+        refused = run(sys.executable, runner, "--run", search, *args, "--apply", "--review", "0"*64, env=env, check=False)
+        assert refused.returncode != 0 and not output.exists()
+        assert action(*args, "--apply", "--review", preview["review"])["status"] == "applied"
+        assert output.read_bytes() == (search / "winner.patch").read_bytes()

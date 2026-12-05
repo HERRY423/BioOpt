@@ -1,5 +1,6 @@
 
 """Configuration, run lifecycle and usage records."""
+from autoopt_files import stream_hash
 import csv
 import hashlib
 import json
@@ -8,6 +9,7 @@ import os
 import re
 import shutil
 import statistics
+from collections import defaultdict
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -42,6 +44,14 @@ def validate(spec, error):
             raise error(f"{name} must be a nonempty executable argument array")
     if "heldout_gate" in spec and "heldout" not in spec:
         raise error("heldout_gate requires a heldout benchmark")
+    alpha = spec.setdefault("confirmation_alpha", 0.05)
+    if type(alpha) not in (float, int) or not 0 < alpha < 1:
+        raise error("confirmation_alpha must lie strictly between zero and one")
+    if "confirmation_seeds" in spec:
+        seeds = spec["confirmation_seeds"]
+        if (not isinstance(seeds, list) or not seeds or any(type(v) is not int for v in seeds)
+                or len(set(seeds)) != len(seeds) or set(seeds).intersection(spec["seeds"])):
+            raise error("confirmation_seeds must be distinct integers disjoint from search seeds")
     for name in ("max_hours", "max_stages"):
         if name in spec:
             validate_setting(name, spec[name], error)
@@ -54,7 +64,12 @@ LIMITS = {"max_trials", "max_hours", "max_stages", "timeout_seconds", "min_gain_
 
 
 def settings(spec):
-    return {key: value for key, value in spec.items() if key in LIMITS | {"metric", "direction", "observe"}}
+    result = {key: value for key, value in spec.items() if key in LIMITS | {
+        "metric", "direction", "observe", "resources", "confirmation_alpha"}}
+    if "seeds" in spec:
+        result["confirmation_seeds"] = confirmation_seeds(spec)
+    result["heldout_required"] = "heldout" in spec
+    return result
 
 
 def validate_setting(key, value, error):
@@ -84,31 +99,92 @@ def sign_test(positive, negative):
     return min(1.0, 2 * tail / 2**total)
 
 
+def confirmation_seeds(spec):
+    if "confirmation_seeds" in spec:
+        return spec["confirmation_seeds"]
+    # Freeze a distinct confirmation schedule before seeing any measurements.
+    import random
+    rng = random.Random("bioopt-confirm-v1:" + json.dumps(spec["seeds"]))
+    used = set(spec["seeds"])
+    chosen = []
+    while len(chosen) < 2 * len(spec["seeds"]):
+        seed = rng.randrange(2**32)
+        if seed not in used:
+            used.add(seed)
+            chosen.append(seed)
+    return chosen
+
+
 def assess(rows, spec):
-    baseline = statistics.median(row["baseline"] for row in rows)
-    winner = statistics.median(row["winner"] for row in rows)
+    from autoopt_resources import violations
+    by_seed = defaultdict(list)
+    sides = ("baseline", "winner")
+    for row in rows:
+        if type(row["seed"]) is not int:
+            raise ValueError("invalid seed in confirmation receipt")
+        for side in sides:
+            measurements = [row[side], *(row["observed"][side][name] for name in spec["observe"])]
+            if not all(type(v) in (int, float) and math.isfinite(v) for v in measurements):
+                raise ValueError("nonfinite measurement in confirmation receipt")
+        by_seed[row["seed"]].append(row)
     sign = 1 if spec["direction"] == "min" else -1
-    gains = [sign * (row["baseline"] - row["winner"]) for row in rows]
-    positive = sum(gain > 0 for gain in gains)
-    negative = sum(gain < 0 for gain in gains)
+    sides_median = {side: statistics.median(statistics.median(r[side] for r in block)
+                    for block in by_seed.values()) for side in sides}
+    gains = [statistics.median(sign * (r["baseline"] - r["winner"]) for r in block)
+             for block in by_seed.values()]
+    wins, losses = sum(g > 0 for g in gains), sum(g < 0 for g in gains)
+    alpha = spec.get("confirmation_alpha", 0.05)
+    baseline, winner = (sides_median[side] for side in sides)
     minimum = abs(baseline) * spec["min_gain_pct"] / 100
     median_gain = statistics.median(gains)
-    return {
-        "runs": rows,
-        "baseline_median": baseline,
-        "winner_median": winner,
-        "median_paired_gain": median_gain,
-        "pairs_favoring_winner": positive,
-        "p_value": sign_test(positive, negative),
-        "minimum_gain": minimum,
-        "confirmed": bool(median_gain > 0 and median_gain >= minimum
-                          and sign * (baseline - winner) >= minimum and positive > len(rows) / 2),
-        "observed": {
-            name: {label: statistics.median(row["observed"][label][name] for row in rows)
-                   for label in ("baseline", "winner")}
-            for name in spec["observe"]
-        },
+    p = sign_test(wins, losses)
+    result = {
+        "runs": rows, "baseline_median": baseline, "winner_median": winner,
+        "median_paired_gain": median_gain, "pairs_favoring_winner": wins,
+        "independent_seeds": len(by_seed), "ties": len(by_seed) - wins - losses,
+        "p_value": p, "alpha": alpha, "minimum_gain": minimum,
+        "basis": "objective", "method": "two-sided exact sign test by seed",
+        "confirmed": bool(p <= alpha and wins > losses and median_gain > 0 and median_gain >= minimum
+                          and sign * (baseline - winner) >= minimum),
+        "observed": {name: {side: statistics.median(statistics.median(r["observed"][side][name] for r in block)
+                                for block in by_seed.values()) for side in sides} for name in spec["observe"]},
     }
+    caps = spec.get("resources", {}).get("limits", {})
+    if caps:
+        def failures(block, side):
+            return violations({k: [r[side] if k == spec["metric"] else r["observed"][side][k]
+                                   for r in block] for k in caps}, caps)
+        result["resource_violations"] = {side: failures(rows, side) for side in sides}
+        if result["resource_violations"]["winner"]:
+            result["confirmed"] = False
+        elif result["resource_violations"]["baseline"] and not result["confirmed"]:
+            restored = sum(bool(failures(block, "baseline")) for block in by_seed.values())
+            result.update(basis="feasibility", feasibility_p_value=sign_test(restored, 0),
+                          feasible_seed_wins=restored, confirmed=sign_test(restored, 0) <= alpha)
+    return result
+
+
+def reviewed_record(record, settings):
+    if not record:
+        return {}
+    try:
+        measured = assess(record["runs"], settings)
+    except (KeyError, TypeError, ValueError):
+        return {**record, "confirmed": False, "error": "Insufficient raw per-seed evidence for confirmation"}
+    if record.get("confirmed") is False:
+        measured["confirmed"] = False
+    schedule = settings.get("confirmation_seeds")
+    if schedule is not None and {r["seed"] for r in record["runs"]} != set(schedule):
+        measured.update(confirmed=False, error="The receipt does not cover the frozen confirmation seeds")
+    elif schedule is None and "method" not in record:
+        measured.update(confirmed=False, error="No independent confirmation schedule recorded; run a fresh confirmation")
+    return {**record, **measured}
+
+
+def delivery_confirmed(state):
+    settings = state.get("settings", {})
+    return all(reviewed_record(state.get(k), settings).get("confirmed") is True
+               for k in ("paired", "heldout") if k == "paired" or k in state or settings.get("heldout_required"))
 
 
 def snapshot(paths, run, frozen, git, git_text, digest, error):
@@ -122,7 +198,7 @@ def snapshot(paths, run, frozen, git, git_text, digest, error):
         key = path.name.casefold()
         if key in seen or key == ".git" or path.is_relative_to(run):
             raise error(f"Use unique filenames outside the run: {path}")
-        if str(path) in frozen:
+        if str(path) in frozen or any(str(parent) in frozen for parent in path.parents):
             raise error(f"Keep the implementation separate from frozen benchmark files: {path}")
         seen.add(key)
         files[path.name] = path
@@ -188,14 +264,20 @@ def gpu_snapshot(executable):
         )
         if process.returncode:
             return process.stderr.strip() or f"nvidia-smi exited {process.returncode}"
+        def reading(cell):
+            try:
+                value = float(cell)
+                return value if math.isfinite(value) and value >= 0 else None
+            except ValueError:
+                return None
         rows = []
         for cells in csv.reader(process.stdout.splitlines(), skipinitialspace=True):
             index, name, utilization, used, total = cells
             rows.append({
                 "index": int(index), "name": name,
-                "utilization_pct": float(utilization) if utilization.strip().isdigit() else None,
-                "memory_used_mib": float(used) if used.strip().isdigit() else None,
-                "memory_total_mib": float(total) if total.strip().isdigit() else None,
+                "utilization_pct": reading(utilization),
+                "memory_used_mib": reading(used),
+                "memory_total_mib": reading(total),
             })
         return rows
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
@@ -212,7 +294,7 @@ def hardware(phase, with_gpu):
 def doctor(args):
     tools = {name: shutil.which(name) for name in ("git", "gh", "codex", "agy", "claude", "nvidia-smi")}
     result = {"platform": sys.platform, "python": sys.version.split()[0], "programs": tools,
-              "ready": sys.platform in {"win32", "linux", "darwin"} and sys.version_info >= (3, 11) and bool(tools["git"])}
+              "ready": sys.platform in {"win32", "linux", "darwin"} and sys.version_info >= (3, 9) and bool(tools["git"])}
     if args.gpu:
         result["gpu"] = gpu_snapshot(tools["nvidia-smi"])
     print(json.dumps(result, indent=2))
@@ -285,7 +367,7 @@ def record_usage(args, state, error):
         source = Path(args.from_jsonl)
         pending = {key: [] for key in mapping}
         with source.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            digest = stream_hash(stream)
             if any(item.get("sha256") == digest for item in usage):
                 raise error("This exact Codex event log has already been imported.")
             stream.seek(0)

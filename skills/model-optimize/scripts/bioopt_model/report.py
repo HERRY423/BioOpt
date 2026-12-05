@@ -23,6 +23,9 @@ def markdown(study, result, manifest):
     for trial in study["trials"]:
         scores = ", ".join(f"{r['seed']} → {number(r['validation_score'])}" for r in trial["runs"])
         lines.append(f"| {cell(trial['candidate'])} | {scores} | {number(trial['median_validation'])} |")
+    if "training_runtime" in study:
+        lines.extend(["", f"训练设备为 {cell(study['training_runtime']['device'])}，"
+                      f"交付种子的验证分数为 {number(selected['validation_score'])}。"])
     mode = study["spec"]["inference"].get("max_drop")
     rule = "逐位一致" if mode is None else f"{study['metric'].upper()} 允许下降 {mode}"
     lines.extend(["", "## 验证集推理测量", "",
@@ -36,13 +39,28 @@ def markdown(study, result, manifest):
     if "score" in result:
         lines.append(f"{result['samples']} 条测量来自 {result['groups']} 个分组。"
                      f"{study['metric'].upper()} 为 {number(result['score'])}，FP32 参考分数为 {number(result['reference_score'])}。")
-        if "positive_units" in result:
+        if "positive_units" in result and not isinstance(result["positive_units"], list):
             lines.append(f"阳性计分单位 {result['positive_units']} 个，阴性计分单位 {result['negative_units']} 个。")
         ci = result.get("uncertainty")
         if ci and ci["interval"] is not None:
             lo, hi = ci["interval"]
             lines.append(f"按独立分组重采样的 95% 百分位区间为 [{number(lo)}, {number(hi)}]，"
                          f"{ci['requested']} 次重采样中有 {ci['defined']} 次指标有定义。")
+    if result.get("outputs") and result.get("scores") is not None:
+        lines.extend(["", "| 输出 | 参考分数 | 选中分数 | 分组重采样 95% 区间 |", "| --- | ---: | ---: | --- |"])
+        for name, before, after in zip(result["outputs"], result["reference_scores"], result["scores"]):
+            ci = result.get("uncertainty_by_output", {}).get(name, {}).get("interval")
+            interval = f"[{number(ci[0])}, {number(ci[1])}]" if ci else "—"
+            lines.append(f"| {cell(name)} | {number(before)} | {number(after)} | {interval} |")
+    if result.get("gate", {}).get("quality_checks"):
+        lines.append("")
+    for name, scores in result.get("gate", {}).get("quality_checks", {}).items():
+        lines.append(f"- {name}，参考 {scores['baseline']}，候选 {scores['candidate']}，"
+                     f"允许退化 {scores['limit']}，判定为{'通过' if scores['passed'] else '未通过'}。")
+    if "simple_baselines" in result:
+        baseline = result["simple_baselines"]
+        lines.append(f"独立测试 {baseline['metric']}，训练均值基线 {baseline['mean']}，"
+                     f"线性基线 {baseline['linear']}，候选 {baseline['candidate']}。")
     if result["status"] != "pass":
         lines.append(cell(result.get("detail") or result.get("gate", {}).get("reason") or result.get("gate")))
     lines.extend(["", f"划分时输入表的 SHA-256 为 `{manifest['source_sha256']}`。",

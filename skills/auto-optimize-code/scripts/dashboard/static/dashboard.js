@@ -2062,6 +2062,39 @@ function observerCard(name) {
 	]);
 }
 
+function renderPareto() {
+	const snapshot = state.snapshot;
+	if (!snapshot) return;
+	const names = [snapshot.objective.name, ...(snapshot.observers || []).map(o => o.name),
+		...(snapshot.gates || []).map(g => g.name)];
+	const labels = { peak_rss_bytes: 'Peak RSS', peak_vram_bytes: 'Peak VRAM',
+		read_bytes: 'Read I/O', write_bytes: 'Write I/O' };
+	const axes = Object.keys(labels).filter(k => names.includes(k));
+	const section = $('section-pareto');
+	section.hidden = !names.includes('wall_seconds') || !axes.length;
+	if (section.hidden) return;
+	const select = $('pareto-axis');
+	const key = axes.includes(select.value) ? select.value : axes[0];
+	select.replaceChildren(...axes.map(k => el('option', { value: k, text: labels[k] })));
+	select.value = key;
+	select.onchange = renderPareto;
+	const value = (r, k) => k === snapshot.objective.name ? r.value :
+		(r.observers || {})[k]?.median ?? (r.gates || {})[k]?.median;
+	const points = visible().filter(r => r.status === 'ok' && r.tests !== false &&
+		(snapshot.gates || []).every(g => r.gates?.[g.name]?.pass === true) &&
+		Number.isFinite(value(r, 'wall_seconds')) && Number.isFinite(value(r, key)))
+		.map(r => ({ id: r.id, x: value(r, 'wall_seconds'), y: value(r, key) / 1048576 }));
+	const front = points.filter(b => !points.some(a => a.x <= b.x && a.y <= b.y &&
+		(a.x < b.x || a.y < b.y))).sort((a,b) => a.x - b.x);
+	const trace = (set, mode, name) => ({ type: 'scatter', mode, name,
+		x: set.map(p => p.x), y: set.map(p => p.y), text: set.map(p => tag(p.id)),
+		customdata: set.map(p => p.id), hovertemplate: '%{text}<br>%{x:.4g} s · %{y:.4g} MiB<extra></extra>' });
+	draw('pareto-chart', [trace(points, 'markers', 'Eligible'), trace(front, 'lines+markers', 'Pareto')],
+		plotLayout({ showlegend: true, xaxis: axis({ title: {text: 'Wall time (s)'} }),
+			yaxis: axis({ title: {text: labels[key] + ' (MiB)'} }) }),
+		{ onClick: (id) => setPinned(Number(id)) });
+}
+
 function renderObservers() {
 	const snapshot = state.snapshot;
 	const holder = $('observer-charts');
@@ -3252,6 +3285,7 @@ function renderSidebar() {
 
 function renderCharts() {
 	renderMain();
+	renderPareto();
 	renderObservers();
 	renderValidation();
 	renderRunTable(false);

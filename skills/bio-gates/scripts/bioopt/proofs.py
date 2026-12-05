@@ -87,7 +87,13 @@ def anndata_cases(root):
 def prove(kind, pre_normalized=False):
     with TemporaryDirectory(prefix="bioopt-proof-") as directory:
         root = Path(directory)
-        if kind == "vcf":
+        if kind == "stochastic":
+            from .spatial_proofs import stochastic_proof
+            return stochastic_proof(root)
+        if kind in ("parquet", "arrow", "spatialdata"):
+            from .spatial_proofs import arrow_cases, spatial_cases
+            check, baseline, good, faults = (spatial_cases if kind == "spatialdata" else arrow_cases)(root)
+        elif kind == "vcf":
             check, baseline, good, faults = vcf_cases(root, pre_normalized)
         elif kind == "anndata":
             check, baseline, good, faults = anndata_cases(root)
