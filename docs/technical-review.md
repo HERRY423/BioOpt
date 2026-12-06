@@ -19,6 +19,8 @@
 
 **GitHub Actions 原生运行。** 在提交 `e9a6251` 上，Windows Server 2022 x86-64 与 macOS 15 ARM64 的 Python 3.12.10 分别完成 24 次检查，正确候选全部通过。Windows 故障对照的基线 12 次通过，候选在两个数据集的首个种子分别丢失 G004 和 H014。独立下载六份工件后核对了 GitHub 的 SHA-256、搜索与部署的提交和种子、三份回执及 124 份原始日志。两端的正确回执齐备后才生成赢家补丁。在修复后的提交 `bd651c7` 上，两个平台分别接收各自的缺基因候选，都在首个种子准确检出两处缺失。四份回执对应 152 份通过摘要核验的原始日志，各目标的检查数及补丁放行顺序可在汇总作业中复核。独立实验室的生产验证仍待取得。[首次原生运行](https://github.com/HERRY423/BioOpt/actions/runs/47654683811) · [两平台独立故障对照](https://github.com/HERRY423/BioOpt/actions/runs/47655300519) · [回执复核命令](../examples/bio-gates/README.md#verify-the-selection-on-another-platform)
 
+**冻结输入的 Windows 回归。** 原生日志中出现了一次同长度改写后仍命中旧 SHA-256 的情况。恢复原修改时间后，两次写入的 Windows ChangeTime 也相同。Windows 现在在每次校验时重读登记文件，并淘汰该路径的旧缓存项。回归用例还注入一条元数据完全吻合的历史缓存，要求返回新内容的实际摘要。这会增加 Windows 对大型冻结文件的读取量。[触发问题的 Windows 作业](https://github.com/HERRY423/BioOpt/actions/runs/47655299897/job/146100261312) · [校验规则](../skills/auto-optimize/references/runner.md)
+
 ## 从条件均值到逐供体、逐分区的复核
 
 本轮以 `1fb7c2f` 为基线。以下实验各有独立输入或可枚举的零假设，并给出能区分两种判定的具体数据。

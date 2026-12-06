@@ -1,5 +1,6 @@
 """Regressions from the technical review of 74ece6f."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -53,7 +54,7 @@ def test_sign_test_blocks_noisy_and_pseudoreplicated_delivery(tmp_path):
     assert control.sign_test(0,0) == 1
 
 
-def test_hash_cache_reuses_hash_and_finds_same_size_edit(tmp_path, monkeypatch):
+def test_frozen_hash_finds_same_size_edit_with_restored_mtime(tmp_path, monkeypatch):
     file = tmp_path/"frozen.bin"
     file.write_bytes(b"abcd")
     count = []
@@ -65,10 +66,18 @@ def test_hash_cache_reuses_hash_and_finds_same_size_edit(tmp_path, monkeypatch):
     cache = {}
     times = file.stat()
     first = autoopt.digest(file, cache)
-    assert autoopt.digest(file, cache) == first and len(count) == 1
+    reads = 2 if os.name == "nt" else 1
+    assert autoopt.digest(file, cache) == first and len(count) == reads
     file.write_bytes(b"abce")
     os.utime(file, ns=(times.st_atime_ns,times.st_mtime_ns))
-    assert autoopt.digest(file, cache) != first and len(count) == 2
+    if os.name == "nt":
+        # A persisted legacy entry can match all of the new file's stat fields.
+        with file.open("rb") as stream:
+            cache[str(file)] = [autoopt_files.change_stamp(stream), first]
+    assert autoopt.digest(file, cache) == hashlib.sha256(b"abce").hexdigest()
+    assert len(count) == reads + 1
+    if os.name == "nt":
+        assert str(file) not in cache
 
 
 def test_retry_windows_replace_keeps_complete_state(tmp_path, monkeypatch):

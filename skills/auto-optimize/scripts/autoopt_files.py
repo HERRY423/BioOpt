@@ -88,11 +88,18 @@ def digest(path, cache=None):
         if cache is None:
             return stream_hash(stream)
         stamp = change_stamp(stream)
-        entry = cache.get(str(path))
-        if stamp and entry and entry[0] == stamp:
+        # On Windows even NTFS ChangeTime can repeat across two completed writes.
+        # Keep the before/after check, but read the bytes on each verification.
+        cacheable = os.name != "nt" and stamp is not None
+        key = str(path)
+        entry = cache.get(key) if cacheable else None
+        if entry and entry[0] == stamp:
             return entry[1]
         value = stream_hash(stream)
         if change_stamp(stream) != stamp:
             raise ValueError(f"Frozen input changed while hashing: {path}")
-        cache[str(path)] = [stamp, value]
+        if cacheable:
+            cache[key] = [stamp, value]
+        else:
+            cache.pop(key, None)
         return value
