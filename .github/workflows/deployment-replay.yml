@@ -25,22 +25,22 @@ jobs:
           python examples/bio-gates/deployment_replay.py --out "$RUNNER_TEMP/pilot/fault-macos" \
             --target macos darwin arm64 --fault-on-platform darwin
           tar -czf "$RUNNER_TEMP/search.tar.gz" -C "$RUNNER_TEMP" pilot
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: public-search
           path: ${{ runner.temp }}/search.tar.gz
           retention-days: 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: good-package
           path: ${{ runner.temp }}/pilot/good/package
           retention-days: 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: fault-windows-package
           path: ${{ runner.temp }}/pilot/fault-windows/package
           retention-days: 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: fault-macos-package
           path: ${{ runner.temp }}/pilot/fault-macos/package
@@ -63,7 +63,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --no-deps .
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ matrix.case }}-package
           path: ${{ runner.temp }}/package
@@ -78,9 +78,9 @@ jobs:
           assert result.returncode == ${{ matrix.expected }}
           receipt = json.loads((root/"receipt/verification.json").read_text(encoding="utf-8"))
           assert receipt["status"] == ("pass" if ${{ matrix.expected }} == 0 else "different")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: receipt-${{ matrix.case }}-${{ matrix.target }}
+          name: receipt-${{ matrix.expected == 0 && 'good' || 'fault' }}-${{ matrix.target }}
           path: ${{ runner.temp }}/receipt
           retention-days: 3
 
@@ -92,11 +92,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: public-search
           path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: receipt-*
           path: ${{ runner.temp }}/receipts
@@ -111,7 +111,8 @@ jobs:
           for case, target in [("good", "windows"), ("good", "macos"), ("fault-windows", "windows"), ("fault-macos", "macos")]:
               pilot = root/"pilot"/case
               run = pilot/"run"
-              folder = root/"receipts"/f"receipt-{case}-{target}"
+              kind = "good" if case == "good" else "fault"
+              folder = root/"receipts"/f"receipt-{kind}-{target}"
               audit = [sys.executable, "examples/bio-gates/check_replay.py", "--package", str(pilot/"package"),
                        "--receipt-dir", str(folder), "--target", target]
               if case != "good":

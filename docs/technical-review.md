@@ -17,7 +17,7 @@
 
 在同一物理主机上用 QEMU 启动独立的 Debian AArch64 内核 6.12.117、Python 3.13.5 和 Git 2.47.3。目标系统独立检出原始提交并核验负载。正确候选的两份修订 × 两个数据集 × 六个种子，共 24 次检查全过。搜索机核对返回的 48 份标准输出和标准错误日志后生成 `winner.patch`。错误候选的基线 12 次全过，候选在两个数据集的首个种子分别缺少 G004 和 H014。目标记录两次失败并以 1 退出，搜索机拒收，保留 `candidate.patch`。本次虚拟机测量覆盖输出字节与正确性。[跨平台示例](../examples/bio-gates/README.md#verify-the-selection-on-another-platform) · [原生工作流](../.github/workflows/deployment-replay.yml)
 
-**GitHub Actions 原生运行。** 在提交 `e9a6251` 上，Windows Server 2022 x86-64 与 macOS 15 ARM64 的 Python 3.12.10 分别完成 24 次检查，正确候选全部通过。Windows 故障对照的基线 12 次通过，候选在两个数据集的首个种子分别丢失 G004 和 H014。独立下载六份工件后核对了 GitHub 的 SHA-256、搜索与部署的提交和种子、三份回执及 124 份原始日志。两端的正确回执齐备后才生成赢家补丁。此后工作流也在 macOS 投入单独的缺基因对照，并将各目标的实测统计写入运行摘要。独立实验室的生产验证仍待取得。[首次原生运行](https://github.com/HERRY423/BioOpt/actions/runs/47654683811) · [后续原生运行](https://github.com/HERRY423/BioOpt/actions/workflows/deployment-replay.yml) · [回执复核命令](../examples/bio-gates/README.md#verify-the-selection-on-another-platform)
+**GitHub Actions 原生运行。** 在提交 `e9a6251` 上，Windows Server 2022 x86-64 与 macOS 15 ARM64 的 Python 3.12.10 分别完成 24 次检查，正确候选全部通过。Windows 故障对照的基线 12 次通过，候选在两个数据集的首个种子分别丢失 G004 和 H014。独立下载六份工件后核对了 GitHub 的 SHA-256、搜索与部署的提交和种子、三份回执及 124 份原始日志。两端的正确回执齐备后才生成赢家补丁。在修复后的提交 `bd651c7` 上，两个平台分别接收各自的缺基因候选，都在首个种子准确检出两处缺失。四份回执对应 152 份通过摘要核验的原始日志，各目标的检查数及补丁放行顺序可在汇总作业中复核。独立实验室的生产验证仍待取得。[首次原生运行](https://github.com/HERRY423/BioOpt/actions/runs/47654683811) · [两平台独立故障对照](https://github.com/HERRY423/BioOpt/actions/runs/47655300519) · [回执复核命令](../examples/bio-gates/README.md#verify-the-selection-on-another-platform)
 
 ## 从条件均值到逐供体、逐分区的复核
 
