@@ -163,6 +163,19 @@ def test_snakemake_tsv_and_jsonl_repeats_units_and_limits(tmp_path):
         list(profile.snakemake(["project=" + str(tsv)] * 2))
 
 
+@pytest.mark.parametrize("peak,cpu,overrides", [
+    (5, 0, {"set-resources": {"project": {"mem_mb": 6}}}),
+    (0, 1, {"set-threads": {"project": 1}}),
+    (0, 0, {}),
+])
+def test_snakemake_profile_omits_empty_rule_overrides(tmp_path, peak, cpu, overrides):
+    benchmark = write(tmp_path / "task.tsv", f"s\tmax_rss\tcpu_time\tthreads\n1\t{peak}\t{cpu}\t2\n")
+    out = tmp_path / "profile"
+    profile.profile(None, ["project=" + str(benchmark)], out, 1.0, 4, 100, None, None, 1)
+    config = json.loads((out / "config.yaml").read_bytes())
+    assert config == {"cores": 4, "resources": {"mem_mb": 104}, **overrides}
+
+
 def make_lock_args(folder):
     pysam = pytest.importorskip("pysam")
     ref = write(folder / "ref.fa", ">b\n" + "A" * 100 + "\n")

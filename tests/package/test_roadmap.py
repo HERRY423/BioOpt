@@ -225,7 +225,7 @@ def test_perturbation_selection_and_one_shot_failure(tmp_path):
     assert sealed["status"] == "different" and sealed["gate"]["response_failed"]
     assert "Matched-control response failed" in sealed["gate"]["reason"]
     assert all(not r["passed"] for r in sealed["response"]["selected"]["conditions"].values())
-    assert "Delta Spearman" in (run / "report.md").read_text()
+    assert "Delta Spearman" in (run / "report.md").read_text(encoding="utf-8")
     assert study.finalize(run) == sealed
 
 

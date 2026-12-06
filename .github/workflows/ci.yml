@@ -153,7 +153,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -169,7 +169,11 @@ jobs:
           python examples/genome-pipeline/make_fixture.py --sites 64 --out "$RUNNER_TEMP/inputs"
           for engine in nextflow snakemake; do
             bioopt pipeline tune --engine "$engine" --input "$RUNNER_TEMP/inputs" --rounds 1 \
-              --expected "$RUNNER_TEMP/inputs/small-truth.vcf.gz" --out "$RUNNER_TEMP/$engine-study"
+              --expected "$RUNNER_TEMP/inputs/small-truth.vcf.gz" --out "$RUNNER_TEMP/$engine-study" || {
+                code=$?
+                find "$RUNNER_TEMP/$engine-study" -name engine.log -print -exec tail -n 25 {} \;
+                exit "$code"
+              }
           done
 
   dashboard:

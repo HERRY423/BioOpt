@@ -283,13 +283,11 @@ def profile(trace, benchmarks, out, headroom, cores, memory_mib, cpu_price, gib_
             (staged / "trial.config").write_text("\n".join(config) + "\n", encoding="utf-8")
         else:
             # JSON is a YAML subset accepted by Snakemake profiles.
-            dump(
-                staged / "config.yaml",
-                {
-                    "cores": cores,
-                    "resources": {"mem_mb": math.floor(memory_mib * MIB / 10**6)},
-                    "set-resources": resource_rules,
-                    "set-threads": thread_rules,
-                },
-            )
+            settings = {"cores": cores, "resources": {"mem_mb": math.floor(memory_mib * MIB / 10**6)}}
+            # Empty mappings become CLI options without their required rule arguments.
+            if resource_rules:
+                settings["set-resources"] = resource_rules
+            if thread_rules:
+                settings["set-threads"] = thread_rules
+            dump(staged / "config.yaml", settings)
     return result

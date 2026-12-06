@@ -45,4 +45,10 @@ python skills/auto-optimize/scripts/autoopt.py --run pilot/run accept-verificati
 
 The search and held-out tables each have six reserved confirmation seeds. The target reruns both scientific checks on both commits. The search host releases `winner.patch` after checking the returned logs. To reproduce the negative control, start a fresh pilot with `--fault-on-architecture aarch64`. Its candidate drops the last gene only on that architecture. The target returns exit code 1 and a `different` receipt. The search host keeps the candidate ineligible for delivery.
 
-The manually dispatched GitHub workflow runs the public example with a Windows x86-64 target and a macOS ARM64 target. It also submits a separate candidate with a Windows-specific fault and checks the release decision back on Ubuntu. [Workflow](../../.github/workflows/deployment-replay.yml) · [Transfer format and receipt checks](../../skills/auto-optimize/references/runner.md#byte-exact-and-tolerance-based-deployment-contracts)
+The manually dispatched GitHub workflow runs the same good candidate on Windows x86-64 and macOS ARM64. Each platform also receives a candidate that drops the last gene on that operating system. The Ubuntu collector checks both revisions, every scheduled attempt and the SHA-256 of every stdout and stderr file. Each faulty candidate must specifically lose G004 on the search table and H014 on the held-out table. The job summary records the target versions, check counts and patch decisions. [Workflow](../../.github/workflows/deployment-replay.yml) · [Transfer format and receipt checks](../../skills/auto-optimize/references/runner.md#byte-exact-and-tolerance-based-deployment-contracts)
+
+After downloading and extracting the package and receipt artifacts, run the public controls independently from the checkout. These commands work with `good-package` and `receipt-good-windows`, or with the corresponding macOS artifacts. For a planted-fault receipt add `--expect-fault`.
+
+```console
+python examples/bio-gates/check_replay.py --package good-package --receipt-dir receipt-good-windows --target windows
+```

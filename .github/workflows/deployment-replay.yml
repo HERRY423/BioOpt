@@ -20,8 +20,10 @@ jobs:
         run: |
           python examples/bio-gates/deployment_replay.py --out "$RUNNER_TEMP/pilot/good" \
             --target windows win32 x86_64 --target macos darwin arm64
-          python examples/bio-gates/deployment_replay.py --out "$RUNNER_TEMP/pilot/fault" \
+          python examples/bio-gates/deployment_replay.py --out "$RUNNER_TEMP/pilot/fault-windows" \
             --target windows win32 x86_64 --fault-on-platform win32
+          python examples/bio-gates/deployment_replay.py --out "$RUNNER_TEMP/pilot/fault-macos" \
+            --target macos darwin arm64 --fault-on-platform darwin
           tar -czf "$RUNNER_TEMP/search.tar.gz" -C "$RUNNER_TEMP" pilot
       - uses: actions/upload-artifact@v4
         with:
@@ -35,8 +37,13 @@ jobs:
           retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
-          name: fault-package
-          path: ${{ runner.temp }}/pilot/fault/package
+          name: fault-windows-package
+          path: ${{ runner.temp }}/pilot/fault-windows/package
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fault-macos-package
+          path: ${{ runner.temp }}/pilot/fault-macos/package
           retention-days: 3
 
   verify:
@@ -47,7 +54,8 @@ jobs:
         include:
           - {os: windows-2022, target: windows, case: good, expected: 0}
           - {os: macos-15, target: macos, case: good, expected: 0}
-          - {os: windows-2022, target: windows, case: fault, expected: 1}
+          - {os: windows-2022, target: windows, case: fault-windows, expected: 1}
+          - {os: macos-15, target: macos, case: fault-macos, expected: 1}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -96,14 +104,38 @@ jobs:
       - name: Check both target receipts and the held-back patch
         shell: python
         run: |
-          import os, pathlib, subprocess, sys
+          import json, os, pathlib, subprocess, sys
           root = pathlib.Path(os.environ["RUNNER_TEMP"])
-          def accept(case, target):
-              run = root/"pilot"/case/"run"
-              receipt = root/"receipts"/f"receipt-{case}-{target}"/"verification.json"
-              return subprocess.run([sys.executable, "skills/auto-optimize/scripts/autoopt.py",
-                                     "--run", str(run), "accept-verification", "--receipt", str(receipt), "--logs", str(receipt.parent)]).returncode
-          patch = root/"pilot/good/run/winner.patch"
-          assert accept("good", "windows") == 0 and not patch.exists()
-          assert accept("good", "macos") == 0 and patch.stat().st_size > 0
-          assert accept("fault", "windows") != 0 and not (root/"pilot/fault/run/winner.patch").exists()
+          rows = ["| Candidate | Native target | Passed | Failed | Missing genes | Logs verified | Winner patch |",
+                  "| --- | --- | ---: | ---: | --- | ---: | --- |"]
+          for case, target in [("good", "windows"), ("good", "macos"), ("fault-windows", "windows"), ("fault-macos", "macos")]:
+              pilot = root/"pilot"/case
+              run = pilot/"run"
+              folder = root/"receipts"/f"receipt-{case}-{target}"
+              audit = [sys.executable, "examples/bio-gates/check_replay.py", "--package", str(pilot/"package"),
+                       "--receipt-dir", str(folder), "--target", target]
+              if case != "good":
+                  audit.append("--expect-fault")
+              result = json.loads(subprocess.check_output(audit))
+              proc = subprocess.run([sys.executable, "skills/auto-optimize/scripts/autoopt.py", "--run", str(run),
+                                     "accept-verification", "--receipt", str(folder/"verification.json"), "--logs", str(folder)],
+                                    capture_output=True, text=True)
+              if case == "good" and proc.returncode:
+                  raise RuntimeError(f"{case}/{target}: {proc.stderr}")
+              if case != "good" and (proc.returncode != 1 or "Receipt does not verify this selection" not in proc.stderr):
+                  raise RuntimeError(f"{case}: unexpected receipt decision: {proc.stderr}")
+              released = case == "good" and target == "macos"
+              patch = run/"winner.patch"
+              candidate = run/"candidate.patch"
+              if released:
+                  correct = patch.is_file() and patch.stat().st_size > 0 and not candidate.exists()
+              else:
+                  correct = not patch.exists() and candidate.is_file() and candidate.stat().st_size > 0
+              if not correct:
+                  raise RuntimeError(f"{case}/{target}: wrong patch delivery state")
+              native = f"{target} {result['system_release']} {result['architecture']} (Python {result['python']})"
+              rows.append(f"| {case} | {native} | {result['passed']} | {result['failed']} | "
+                          f"{', '.join(result['missing_genes']) or '—'} | {result['verified_logs']} | "
+                          f"{'released' if released else 'withheld'} |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("### Native expression-table verification\n\n" + "\n".join(rows) + "\n")
