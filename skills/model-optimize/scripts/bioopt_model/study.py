@@ -16,7 +16,7 @@ from . import network as net
 import torch
 from .data import (atomic_bytes, fold_bytes, fold_rows, identities, json_bytes, new_directory,
                    read_table, sha256, split_manifest)
-from .metrics import UndefinedScore, cluster_interval, quality
+from .metrics import ConditionDonorMeans, UndefinedScore, cluster_interval, quality
 from .report import markdown
 from .response import StudyResponse
 
@@ -36,11 +36,21 @@ def restore(spec, selected, weights):
     return model.eval()
 
 
-def response_check(rows, x, y, spec, stats, groups):
+def scoring_groups(rows, groups, spec):
+    if spec["unit"] == "sample":
+        return None
+    if spec["task"] == "perturbation" and "donor_gate" in spec["response"]["panel"]:
+        condition = spec["response"]["condition"]
+        return ConditionDonorMeans([row.get(condition, "") for row in rows], groups)
+    return groups
+
+
+def response_check(rows, x, y, spec, stats, groups, *, require_attainable=False):
     if spec["task"] != "perturbation":
         return None
     simple = baselines.predictions(stats, x.cpu().numpy(), y) if "baseline_min_gain" in spec else None
-    return StudyResponse(rows, y, spec, simple, groups).assess
+    return StudyResponse(rows, y, spec, simple, groups, equal_donors=spec["unit"] == "group",
+                         require_attainable=require_attainable).assess
 
 
 def search(split, config, output):
@@ -59,9 +69,9 @@ def search(split, config, output):
         val_x = net.transform(net.features(val, spec["features"]), stats)
         train_y, val_y = net.labels(train, spec), net.labels(val, spec)
         ids, groups = identities(val, manifest["id"], manifest["group"])
-        val_groups = groups if spec["unit"] == "group" else None
+        val_groups = scoring_groups(val, groups, spec)
         # Validate both learning and selection targets before starting the grid.
-        train_groups = [r[manifest["group"]] for r in train] if spec["unit"] == "group" else None
+        train_groups = scoring_groups(train, [r[manifest["group"]] for r in train], spec)
         perturbation = spec["task"] == "perturbation"
         quality(metric, train_y, train_y, train_groups, allow_constant_targets=perturbation)
         quality(metric, val_y, val_y, val_groups, allow_constant_targets=perturbation)
@@ -72,7 +82,7 @@ def search(split, config, output):
             def baseline_check(predictions):
                 return baselines.check(stats, validation_features, val_y, predictions, val_groups,
                                        spec["task"], spec["baseline_min_gain"])
-        response = response_check(val, val_x, val_y, spec, stats, val_groups)
+        response = response_check(val, val_x, val_y, spec, stats, groups, require_attainable=True)
         train_y = torch.from_numpy(train_y.astype(np.float32)).to(training_device)
         train_x, val_x = train_x.to(training_device), val_x.to(training_device)
 
@@ -166,7 +176,7 @@ def test_inputs(study, manifest, data, device, stats):
     x = net.transform(net.features(rows, spec["features"]), stats).to(device)
     y = net.labels(rows, spec)
     _, groups = identities(rows, manifest["id"], manifest["group"])
-    units = groups if spec["unit"] == "group" else None
+    units = scoring_groups(rows, groups, spec)
     quality(metric, y, y, units, allow_constant_targets=spec["task"] == "perturbation")
     return x, y, groups, stats, rows
 
@@ -174,8 +184,8 @@ def test_inputs(study, manifest, data, device, stats):
 def evaluate(study, device, model, inputs):
     spec, metric = study["spec"], study["metric"]
     x, y, groups, stats, rows = inputs
-    units = groups if spec["unit"] == "group" else None
-    response = response_check(rows, x, y, spec, stats, units)
+    units = scoring_groups(rows, groups, spec)
+    response = response_check(rows, x, y, spec, stats, groups)
     reference_policy = net.policies(spec["inference"])[0]
     reference = net.predict(model, x, reference_policy)
     selected = reference if study["policy"] == reference_policy else net.predict(model, x, study["policy"])
@@ -225,9 +235,15 @@ def evaluate(study, device, model, inputs):
         result["positive_units"] = positives.tolist()
         result["negative_units"] = (len(labels) - positives).tolist()
     if scores is not None and spec["bootstrap_repeats"]:
-        intervals = [cluster_interval(metric, targets, pred, groups, spec["unit"], spec["bootstrap_repeats"],
-                                      spec["seeds"][0], "logits") for targets, pred in
-                     zip(y.reshape(len(y), -1).T, selected.reshape(len(y), -1).T)]
+        observed = y.reshape(len(y), -1)
+        predicted = selected.reshape(len(y), -1)
+        bootstrap_groups, unit = groups, spec["unit"]
+        if isinstance(units, ConditionDonorMeans):
+            observed, predicted = units.means(observed), units.means(predicted)
+            # Keep every condition of a resampled donor together.
+            bootstrap_groups, unit = units.donors, "sample"
+        intervals = [cluster_interval(metric, targets, pred, bootstrap_groups, unit, spec["bootstrap_repeats"],
+                                      spec["seeds"][0], "logits") for targets, pred in zip(observed.T, predicted.T)]
         if y.ndim == 1:
             result["uncertainty"] = intervals[0]
         else:

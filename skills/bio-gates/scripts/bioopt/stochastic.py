@@ -41,9 +41,20 @@ def read_run(path, fields):
     return ids, result
 
 
-def read_graph(path):
+def categories(array, order, field):
+    if array.dtype.kind == "S":
+        array = np.char.decode(array, "utf-8")
+    if array.shape != (len(order),) or array.dtype.kind != "U" or np.any(np.char.strip(array) == ""):
+        raise ValueError(f"{field} must contain one nonempty string per observation")
+    return array[order]
+
+
+def read_graph(path, *, with_regions=False):
     with np.load(path, allow_pickle=False) as graph:
         ids, order = ordered_ids(graph)
+        if with_regions and "regions" not in graph:
+            raise ValueError("region_sites requires frozen regions in the graph NPZ")
+        regions = categories(graph["regions"], order, "regions") if with_regions else None
         edges = graph["edges"]
         if (edges.ndim != 2 or edges.shape[1] != 2 or not len(edges) or edges.dtype.kind not in "iu"
                 or edges.min() < 0 or edges.max() >= len(ids)):
@@ -57,7 +68,8 @@ def read_graph(path):
             raise ValueError("graph weights must be positive finite numbers, one per edge")
     weights = weights.astype(np.float64)
     weights /= weights.max()
-    return ids, (ends[:, 0], ends[:, 1], weights)
+    graph = (ends[:, 0], ends[:, 1], weights)
+    return (ids, graph, regions) if with_regions else (ids, graph)
 
 
 def centered_signal(signal):
@@ -81,15 +93,47 @@ def moran(signal, graph):
 class LocalMoran:
     """Row-standardized local Moran values at fixed sites, using their full neighbourhoods."""
 
-    def __init__(self, ids, graph, rule):
+    def __init__(self, ids, graph, rule, regions=None):
         left, right, weights = graph
         degree = np.bincount(left, minlength=len(ids)) + np.bincount(right, minlength=len(ids))
         eligible = np.flatnonzero(degree)
-        cap = rule.get("max_sites", len(eligible))
-        self.sites = eligible
-        if cap < len(eligible):
-            rng = np.random.default_rng(rule["sample_seed"])
-            self.sites = np.sort(rng.choice(eligible, cap, replace=False))
+        self.region_slices = {}
+        coverage = {}
+        if "region_sites" in rule:
+            if regions is None or len(regions) != len(ids):
+                raise ValueError("frozen region labels are required for stratified sampling")
+            labels, index, totals = np.unique(regions, return_inverse=True, return_counts=True)
+            if set(labels) != set(rule["region_sites"]):
+                raise ValueError("region_sites must name every frozen region exactly once")
+            # Group sites once. read_graph already ordered the observations by ID.
+            order = eligible[np.argsort(index[eligible], kind="stable")]
+            counts = np.bincount(index[eligible], minlength=len(labels))
+            groups = np.split(order, np.cumsum(counts)[:-1])
+            chunks = []
+            offset = 0
+            for label, total, group in zip(labels, totals, groups):
+                if not len(group):
+                    raise ValueError(f"no nonisolated sites in frozen region {label}")
+                cap = rule["region_sites"][label]
+                if cap < len(group):
+                    # A change in another region's budget cannot move these sites.
+                    key = f"{rule['sample_seed']}:{label}".encode()
+                    rng = np.random.default_rng(int.from_bytes(hashlib.sha256(key).digest(), "big"))
+                    selected = np.sort(rng.choice(group, cap, replace=False))
+                else:
+                    selected = group
+                chunks.append(selected)
+                self.region_slices[str(label)] = slice(offset, offset + len(selected))
+                offset += len(selected)
+                coverage[str(label)] = {"total": int(total), "eligible_sites": len(group), "sites": len(selected),
+                                       "isolates": int(total) - len(group)}
+            self.sites = np.concatenate(chunks)
+        else:
+            self.sites = eligible
+            cap = rule.get("max_sites", len(eligible))
+            if cap < len(eligible):
+                rng = np.random.default_rng(rule["sample_seed"])
+                self.sites = np.sort(rng.choice(eligible, cap, replace=False))
         slot = np.full(len(ids), -1, dtype=np.intp)
         slot[self.sites] = np.arange(len(self.sites))
         a, b = slot[left] >= 0, slot[right] >= 0
@@ -104,6 +148,8 @@ class LocalMoran:
         self.coverage = {"sites": len(self.sites), "eligible_sites": len(eligible), "isolates": len(ids) - len(eligible),
                          "incident_arcs": len(w), "site_ids_sha256": digest.hexdigest(),
                          "sampled": len(self.sites) < len(eligible)}
+        if coverage:
+            self.coverage["regions"] = coverage
 
     def values(self, signal):
         z, variance = centered_signal(signal)
@@ -132,7 +178,7 @@ def boundary(labels, other, graph):
     return float(2 * w[a & b].sum() / total) if total else 1.0
 
 
-def neighbors(tree, rows, k):
+def neighbors(tree, rows, k, *, reject_coincident=False):
     # Rows are in lexical observation-ID order. Resolve cutoff ties by that ID.
     n = tree.n
     d, idx = tree.query(tree.data[rows], k=min(k + 2, n))
@@ -142,6 +188,8 @@ def neighbors(tree, rows, k):
     order = np.lexsort((idx, d), axis=1)
     nearest = np.take_along_axis(idx, order[:, :k], axis=1)
     cutoff = np.take_along_axis(d, order[:, k-1:k+1], axis=1)
+    if reject_coincident and np.any(cutoff[:, 0] == 0):
+        raise ValueError("k nearest cells coincide with the center; embedding neighborhoods are undefined")
     for pos in np.flatnonzero(cutoff[:, 0] == cutoff[:, 1]):
         row = rows[pos]
         tied = np.asarray(tree.query_ball_point(tree.data[row], np.nextafter(cutoff[pos, 0], np.inf)))
@@ -180,13 +228,23 @@ def read_config(path):
     for name, rule in metrics.items():
         key = "max_delta" if name in {"moran", "local_moran"} else "min"
         expected = {key} | {"knn": {"k"}, "hotspot": {"fraction"}}.get(name, set())
-        if name == "local_moran" and isinstance(rule, dict) and set(rule) & {"max_sites", "sample_seed"}:
-            expected |= {"max_sites", "sample_seed"}
+        if name == "local_moran" and isinstance(rule, dict):
+            if "region_sites" in rule:
+                expected |= {"region_sites", "sample_seed"}
+            elif "max_sites" in rule:
+                expected |= {"max_sites", "sample_seed"}
         if not isinstance(rule, dict) or set(rule) != expected:
             raise ValueError(f"{name} requires {sorted(expected)}")
-        if name == "local_moran" and "max_sites" in rule:
-            if type(rule["max_sites"]) is not int or rule["max_sites"] < 1 or type(rule["sample_seed"]) is not int or rule["sample_seed"] < 0:
-                raise ValueError("sampled local Moran requires positive max_sites and a nonnegative integer sample_seed")
+        if name == "local_moran" and "sample_seed" in rule:
+            if type(rule["sample_seed"]) is not int or rule["sample_seed"] < 0:
+                raise ValueError("local Moran sampling requires a nonnegative integer sample_seed")
+            if "max_sites" in rule and (type(rule["max_sites"]) is not int or rule["max_sites"] < 1):
+                raise ValueError("sampled local Moran requires positive max_sites")
+            if "region_sites" in rule:
+                quotas = rule["region_sites"]
+                if (not isinstance(quotas, dict) or not quotas or
+                        any(not name.strip() or type(cap) is not int or cap < 1 for name, cap in quotas.items())):
+                    raise ValueError("region_sites requires a positive integer quota per named region")
         bound = rule[key]
         if type(bound) not in (int, float) or not math.isfinite(bound):
             raise ValueError(f"invalid {name} threshold")
@@ -218,7 +276,7 @@ def read_config(path):
     return spec, rank
 
 
-def scores(a, b, metrics, graph, local=None):
+def scores(a, b, metrics, graph, local=None, *, regional=None):
     values = {}
     if "ari" in metrics or "nmi" in metrics:
         from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
@@ -233,7 +291,10 @@ def scores(a, b, metrics, graph, local=None):
     if "moran" in metrics:
         values["moran"] = abs(moran(a["signal"], graph) - moran(b["signal"], graph))
     if "local_moran" in metrics:
-        values["local_moran"] = float(np.max(np.abs(local.values(a["signal"]) - local.values(b["signal"]))))
+        delta = np.abs(local.values(a["signal"]) - local.values(b["signal"]))
+        values["local_moran"] = float(delta.max())
+        if regional is not None:
+            regional.update({name: float(delta[sl].max()) for name, sl in local.region_slices.items()})
     if "hotspot" in metrics:
         values["hotspot"] = hotspot_overlap(a["signal"], b["signal"], metrics["hotspot"]["fraction"])
     if not all(math.isfinite(score) for score in values.values()):
@@ -248,8 +309,14 @@ def compare(expected, actual, config, *, cluster_ids=None):
     if cluster_ids is not None and (set(metrics) - {"ari", "nmi"} or len(set(cluster_ids)) != len(cluster_ids)
                                     or len(cluster_ids) < 2):
         raise ValueError("a clustering stratum requires distinct observation IDs and partition metrics")
-    ids, graph = read_graph(Path(config).parent / spec["graph"]) if "graph" in spec else (None, None)
-    local = LocalMoran(ids, graph, metrics["local_moran"]) if "local_moran" in metrics else None
+    ids = graph = regions = None
+    if "graph" in spec:
+        path = Path(config).parent / spec["graph"]
+        if "region_sites" in metrics.get("local_moran", {}):
+            ids, graph, regions = read_graph(path, with_regions=True)
+        else:
+            ids, graph = read_graph(path)
+    local = LocalMoran(ids, graph, metrics["local_moran"], regions) if "local_moran" in metrics else None
     records = []
     for seed in spec["seeds"]:
         filename = f"seed-{seed}.npz"
@@ -267,7 +334,11 @@ def compare(expected, actual, config, *, cluster_ids=None):
             if np.count_nonzero(mask) != len(cluster_ids):
                 raise ValueError("a frozen clustering stratum ID is missing")
             a, b = {"labels": a["labels"][mask]}, {"labels": b["labels"][mask]}
-        records.append({"seed": seed, **scores(a, b, metrics, graph, local)})
+        regional = {}
+        record = {"seed": seed, **scores(a, b, metrics, graph, local, regional=regional)}
+        if regional:
+            record["local_moran_by_region"] = regional
+        records.append(record)
     checks = {}
     for name, rule in metrics.items():
         ordered = sorted(record[name] for record in records)

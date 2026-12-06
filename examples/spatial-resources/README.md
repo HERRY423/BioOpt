@@ -52,3 +52,36 @@ python examples/spatial-resources/hotspot_check.py app-spatialDLPFC.rds
 在人类切片测试中，交换第 10 和第 75 百分位附近的两个实测点仍保留高值集合，局部 Moran 门禁应拒绝；整体翻转信号仍由热点门禁发现。回执同时给出每张切片的有效点数和局部邻接数。
 
 运行 `python local_scale.py --sites 1000000 --anchors 4096` 可在百万点合成链上重放五个独立算法种子。脚本通过与命令行相同的比较器读取、校验和对齐两个输出目录，对最后一个种子还用链上的直接公式逐点核对。输出的耗时包含图和 NPZ 的验证及读取，不含生成输入或最后的独立公式核对。
+
+## 已注释区域与批次整合
+
+`python examples/spatial-resources/local_scale.py --sites 1000000 --anchors 4096 --rare-anchors 64` 在百万点稀疏链上把 64 个锚点分配给仅占 0.1% 的区域，同时用完整邻居的直接公式核对抽样结果。`bioopt prove stochastic` 另有两个独立环的反例。小环占 1,024 个点中的 8 个，转动其信号后全局 Moran 和热点集合保持；16 个全图均匀锚点漏过改动，相同预算按区分配后检出。
+
+Harmony 的固定数据文件包含 2,370 个真实人类 Jurkat 和 293T 细胞、20 个公开主成分，以及纯样本和混合样本的来源注释。例程只把主成分与技术批次交给 Harmony，固定训练种子 23。四个有共同支持的「类型 × 批次」分别评估，k 为 20。安装 BioOpt 后可用以下命令重放。示例的 R 数据读取和 Harmony 拟合依赖只用于重放。
+
+```console
+python -m pip install "rdata==1.1.0" "harmonypy==0.0.10" scipy scikit-learn
+python examples/spatial-resources/integration_check.py --cache fixtures --out integration-check
+bioopt gate integration integration-check/reference.npz integration-check/uncorrected.npz --config integration-check/integration.json
+```
+
+`results.json` 记录等距变换加行重排、原始主成分、植入的批次分离和细胞身份置换四次比较。`provenance.json` 记录源文件指纹、拟合设置和依赖版本。参考嵌入由同一份队列拟合，本实验评估技术改动在这些细胞上的影响。[Harmony 数据来源](https://github.com/immunogenomics/harmony/blob/7e21bd6629b628099735395f57a47d11f873b2ee/R/data.R) · [门禁定义](../../skills/bio-gates/references/integration.md)
+
+## 人胰腺稀有细胞群的跨研究复核
+
+Baron 与 Muraro 两项人胰腺研究都含少量已注释的 ε 细胞。脚本分别读取锁定 SHA-256 的 Loom 计数矩阵，在每项研究内独立做一万计数归一化、log1p、前 512 个高方差基因筛选和 12 维 PCA。选基因与估计坐标时只用表达量。参考分群取公开细胞类型注释。实验包括保持分群的重编号与行重排、将 ε 并入 γ 群的已知错误，以及在同一坐标上直接运行的 12 类 K-means。
+
+```console
+python -m pip install ".[spatial,anndata]"
+python examples/spatial-resources/pancreas_audit.py --cache fixtures --out pancreas-check
+bioopt audit clusters pancreas-check/baron/reference.npz pancreas-check/baron/epsilon_merged.npz --config pancreas-check/baron/audit.json
+```
+
+| 研究 | ε 细胞 / 全部 | 合并后 ARI | 合并后 NMI | ε 群最佳 F1 | 加权平均 silhouette，合并前 → 后 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baron | 18 / 8,569 | 0.999605 | 0.997941 | 0.124 | 0.223 → 0.252 |
+| Muraro | 3 / 2,126 | 0.999616 | 0.998150 | 0.056 | 0.399 → 0.462 |
+
+两次合并都满足本实验预设的全局 ARI/NMI 0.95 下限，ε 群都低于预设 F1 下限 0.80。等价重编号时两项一致性和 ε 群 F1 均为 1。独立拟合的 K-means 与公开注释的 ARI 分别为 0.570 和 0.602。轮廓系数按注释每类最多取 32 个锚点，稀有 ε 细胞全部参与，各锚点使用该研究的所有细胞计算距离。
+
+每个导出文件只有一个批次值，缺少供体与条形码。脚本用冻结文件中的列号标识细胞，分别报告两个队列，并保留原始文件、坐标和分群指纹。跨供体通过率需另有供体信息的资料。完整逐类结果见各输出子目录的 `results.json`。[Baron 原文](https://doi.org/10.1016/j.cels.2016.08.011) · [Muraro 原文](https://doi.org/10.1016/j.cels.2016.09.002) · [固定导出](https://github.com/YosefLab/scVI-data/tree/9a647afc8893604fa11024ddcd5fc5bb22b8e50e) · [复核定义](../../skills/bio-gates/references/cluster-audit.md)

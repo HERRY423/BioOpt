@@ -32,3 +32,17 @@ To check a second schema with measured frequencies for four population groups, r
 ```
 
 A writer that keeps expression values intact and swaps AFR and EUR population identifiers will fail this case even if its output is smaller. [Edge suite](../../skills/bio-gates/references/edge-suite.md)
+
+## Verify the selection on another platform
+
+The example automates the two public fixtures above. With BioOpt installed from the same checkout on each machine, run the first line on an x86-64 Linux search host. Transfer `pilot/package` to a Linux ARM64 target, run the second line there, then return the entire `verification` directory to the search host for the third line.
+
+```console
+python examples/bio-gates/deployment_replay.py --out pilot --target guest linux aarch64
+python skills/auto-optimize/scripts/autoopt.py verify-package --package pilot/package --target guest --out verification
+python skills/auto-optimize/scripts/autoopt.py --run pilot/run accept-verification --receipt verification/verification.json --logs verification
+```
+
+The search and held-out tables each have six reserved confirmation seeds. The target reruns both scientific checks on both commits. The search host releases `winner.patch` after checking the returned logs. To reproduce the negative control, start a fresh pilot with `--fault-on-architecture aarch64`. Its candidate drops the last gene only on that architecture. The target returns exit code 1 and a `different` receipt. The search host keeps the candidate ineligible for delivery.
+
+The manually dispatched GitHub workflow runs the public example with a Windows x86-64 target and a macOS ARM64 target. It also submits a separate candidate with a Windows-specific fault and checks the release decision back on Ubuntu. [Workflow](../../.github/workflows/deployment-replay.yml) · [Transfer format and receipt checks](../../skills/auto-optimize/references/runner.md#byte-exact-and-tolerance-based-deployment-contracts)

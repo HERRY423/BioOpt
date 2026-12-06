@@ -24,6 +24,7 @@ import autoopt_equivalence as equivalence
 import autoopt_report as reporting
 import autoopt_resources as resources
 import autoopt_ship as shipping
+import autoopt_transfer as transfer
 
 
 class RunError(Exception):
@@ -318,6 +319,9 @@ def confirm_selection(run, config, spec, state, baseline, winner, cache):
     design = {"baseline": baseline["commit"], "candidate": winner["commit"],
               "config_sha256": state["fingerprints"][str(config)],
               "min_gain_pct": spec["min_gain_pct"], "basis": spec["confirmation_basis"]}
+    if "confirmation_test" in spec:
+        design.update(confirmation_test=spec["confirmation_test"], alpha=spec["confirmation_alpha"],
+                      seeds=control.confirmation_seeds(spec))
     if ledger.exists():
         previous = read_json(ledger)
         if previous["design"] == design and previous["status"] in {"complete", "different"}:
@@ -368,6 +372,7 @@ def confirm_selection(run, config, spec, state, baseline, winner, cache):
 def init(args, run):
     config = Path(args.config).resolve()
     spec = read_config(config)
+    spec["confirmation_test"] = "paired_minimum"
     spec["confirmation_seeds"] = control.confirmation_seeds(spec, random.SystemRandom())
     directories = [(config.parent / p).resolve() for p in spec["files"] if (config.parent / p).is_dir()]
     if any(run.is_relative_to(d) for d in directories):
@@ -420,6 +425,7 @@ def init(args, run):
         state["standalone"] = standalone
     if spec.get("equivalence", {}).get("mode") == "tolerant":
         state["verification_id"] = uuid.uuid4().hex
+        state["verification_schema"] = 2
     return state
 
 def mutate(args, run, state, config, spec, cache=None):
@@ -538,6 +544,9 @@ def verify_deployment(args, state):
             raise RunError("Tolerance verification requires a different deployment machine.")
     elif target:
         raise RunError("--target is only used for a frozen tolerant equivalence contract.")
+    environment = control.hardware("deployment", spec["monitor_gpu"])
+    if rule.get("mode") == "tolerant" and not equivalence.matches_platform(rule, target, environment):
+        raise RunError(f"Executing platform or architecture differs from the frozen target {target}.")
     sides = (("baseline", Path(args.baseline_tree).resolve(), baseline),
              ("candidate", Path(args.candidate_tree).resolve(), winner))
     out = Path(args.out).resolve()
@@ -547,7 +556,7 @@ def verify_deployment(args, state):
         require_clean(tree, entry["commit"])
     out.mkdir(parents=True, exist_ok=False)
     schedule = control.confirmation_seeds(spec)
-    receipt = {"status": "pass", "contract_sha256": contract, "environment": control.hardware("deployment", spec["monitor_gpu"]),
+    receipt = {"verification_schema": 2, "status": "pass", "contract_sha256": contract, "environment": environment,
                "scope": "correctness on the executing deployment", "revisions": {}}
     commands = equivalence.check_commands(spec)
     receipt["check_seeds"] = equivalence.check_schedule(spec, schedule)
@@ -557,18 +566,28 @@ def verify_deployment(args, state):
     expected_outputs = {}
     for side, tree, entry in sides:
         logs = out / side
-        results = {}
+        results, executed = {}, {}
         for name, argv in commands.items():
             results[name] = "pass"
+            executed[name] = []
             for seed in receipt["check_seeds"][name]:
+                log = logs / name / str(seed)
+                status = "pass"
                 try:
-                    invoke("verification", config, spec, tree, seed, logs / name / str(seed), argv)
+                    invoke("verification", config, spec, tree, seed, log, argv)
                 except RunError:
-                    results[name] = "failed"
+                    status = results[name] = "failed"
                     receipt["status"] = "different"
+                evidence = {"seed": seed, "status": status}
+                for channel in ("stdout", "stderr"):
+                    path = log.with_suffix(f".{channel}.log")
+                    if path.is_file():
+                        evidence[channel + "_sha256"] = digest(path)
+                executed[name].append(evidence)
+                if status == "failed":
                     break
         require_clean(tree, entry["commit"])
-        receipt["revisions"][side] = {"commit": entry["commit"], "checks": results}
+        receipt["revisions"][side] = {"commit": entry["commit"], "checks": results, "check_runs": executed}
         if rule.get("mode") == "exact":
             for field in ("outputs", "heldout_outputs"):
                 if field in rule:
@@ -592,6 +611,8 @@ def accept_verification(args, state):
     target = receipt.get("target") if isinstance(receipt, dict) else None
     if not state.get("finished") or not equivalence.valid_receipt(state, target, receipt):
         raise RunError("Receipt does not verify this selection, deployment target and frozen checks.")
+    if getattr(args, "logs", None) is not None:
+        equivalence.verify_logs(receipt, args.logs, digest)
     state.setdefault("deployments", {})[target] = receipt
 
 
@@ -616,13 +637,22 @@ def parse_arguments():
     for key in ("baseline-tree", "candidate-tree", "config", "out"):
         deployment.add_argument("--" + key, required=True)
     deployment.add_argument("--target", help="deployment name in a tolerant equivalence contract")
+    export = sub.add_parser("export-verification", help="package the pinned revision snapshots for a deployment verifier")
+    export.add_argument("--out", required=True, type=Path)
+    export.add_argument("--include-inputs", action="store_true", help="also copy the frozen config and its listed inputs")
+    replay = sub.add_parser("verify-package", help="replay a trusted verification package on its registered target")
+    replay.add_argument("--package", required=True, type=Path)
+    replay.add_argument("--target", required=True)
+    replay.add_argument("--out", required=True, type=Path)
+    replay.add_argument("--config", type=Path, help="locally supplied copy of the registered workload")
     receipt = sub.add_parser("accept-verification", help="attach a correctness receipt from a frozen deployment target")
     receipt.add_argument("--receipt", required=True)
+    receipt.add_argument("--logs", type=Path, help="also verify the target's raw stdout and stderr files")
     control.register(sub)
     reporting.register(sub)
     shipping.register(sub)
     args = parser.parse_args()
-    if not args.run and args.action != "doctor":
+    if not args.run and args.action not in {"doctor", "verify-package"}:
         parser.error("--run is required for this command")
     return args
 
@@ -632,6 +662,10 @@ def main():
     if args.action == "doctor":
         control.doctor(args)
         return
+    if args.action == "verify-package":
+        if not transfer.replay(args.package, args.target, args.config, args.out, verify_deployment):
+            sys.exit(1)
+        return
     run = Path(args.run).resolve()
     state_file = run / "state.json"
     if args.action == "init":
@@ -640,6 +674,12 @@ def main():
     elif args.action == "verify-deployment":
         if not verify_deployment(args, read_json(state_file)):
             sys.exit(1)
+        return
+    elif args.action == "export-verification":
+        with run_lock(run):
+            result = transfer.export(run, read_json(state_file), args.out, args.include_inputs,
+                                     read_config, fingerprints, contract_sha256)
+        print(json.dumps(result, indent=2))
         return
     elif args.action == "status":
         state = read_json(state_file)
@@ -665,6 +705,8 @@ def main():
                     raise RunError("The config or frozen inputs changed. Restore them or start a new run.")
                 if "confirmation_seeds" in state.get("settings", {}):
                     spec["confirmation_seeds"] = state["settings"]["confirmation_seeds"]
+                if "confirmation_test" in state.get("settings", {}):
+                    spec["confirmation_test"] = state["settings"]["confirmation_test"]
                 spec.update(state.get("overrides", {}))
                 spec["confirmation_basis"] = "feasibility" if state["baseline"].get("violations") else "objective"
                 state["settings"] = control.settings(spec)

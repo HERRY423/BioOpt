@@ -158,3 +158,29 @@ def test_matched_response_gate_rejects_silent_loss_in_one_condition(tmp_path, ca
     assert not b["passed"] and b["delta_pearson"] is None and b["direction_agreement"] == 0
     save("observed", controls)
     assert "no between-gene variation" in command(capsys, "response", expected, actual, *args, code=2)["detail"]
+
+
+def test_response_donor_identity_comes_from_aligned_independent_targets(tmp_path, capsys):
+    np = pytest.importorskip("numpy")
+    ids, genes = np.array(["a", "b", "c"]), np.array(["g1", "g2", "g3"])
+    donors = np.array(["first", "second", "third"])
+    delta = np.array([[2., -1., 3.], [1., 3., -2.], [-2., 2., 4.]])
+    controls = np.array([[1.], [4.], [10.]]) + np.arange(3)
+    paths = {k: tmp_path/(k + ".npz") for k in ("targets", "controls", "reference", "candidate")}
+    np.savez(paths["targets"], ids=ids, outputs=genes, groups=["arm"] * 3, donors=donors, values=controls + delta)
+    for name, values in (("controls", controls), ("reference", controls + delta),
+                         ("candidate", controls + np.roll(delta, 1, axis=0))):
+        # A candidate-supplied donor designation cannot relabel the independent observations.
+        np.savez(paths[name], ids=ids[::-1], outputs=genes[::-1], donors=np.roll(donors, 1)[::-1],
+                 values=values[::-1, ::-1])
+    panel = {"genes": list(genes), "min_delta_pearson": .9, "min_direction_agreement": .9, "max_delta_rmse": .05,
+             "required_conditions": ["arm"], "donor_gate": {"min_donors": 3, "min_passing_fraction": 1}}
+    config = tmp_path/"panel.json"
+    config.write_text(json.dumps(panel))
+    args = ("response", paths["reference"], paths["candidate"], "--targets", paths["targets"],
+            "--controls", paths["controls"], "--panel", config)
+    row = command(capsys, *args, code=1)["conditions"]["arm"]
+    assert row["baseline"]["donor_gate"]["passing"] == 3
+    assert row["candidate"]["pooled_passed"] and row["candidate"]["donor_gate"]["passing"] == 0
+    np.savez(paths["targets"], ids=ids, outputs=genes, groups=["arm"] * 3, values=controls + delta)
+    assert "donors" in command(capsys, *args, code=2)["detail"]

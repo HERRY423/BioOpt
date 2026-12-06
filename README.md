@@ -21,7 +21,11 @@ For a shared project install, add `--project`. For the portable runner in Claude
 
 BioOpt includes multi-seed ARI/NMI, nearest-neighbor fidelity, Moran’s I and spatial boundary checks, plus streaming Parquet/Arrow and SpatialData Zarr comparisons. The portable runner can optimize peak RSS, per-process NVIDIA VRAM, read/write bytes or elapsed time and display feasible runtime–resource Pareto fronts. [Statistical gates](skills/bio-gates/references/stochastic.md) · [Resource objectives](skills/auto-optimize/references/runner.md) · [Reproducible spatial example](examples/spatial-resources/README.md)
 
-`bioopt prove edge-suite` exercises singleton variants, population-specific allele frequencies, minority clusters, local spatial changes and small perturbation groups. The same gates accept candidate outputs and can block delivery. Local Moran checks support a frozen sample of sites with full neighbourhoods. [Tracking cases and commands](skills/bio-gates/references/edge-suite.md)
+`bioopt prove edge-suite` exercises singleton variants, population-specific allele frequencies, minority clusters, local spatial changes and small perturbation groups. The same gates accept candidate outputs and can block delivery. Local Moran checks can reserve anchors per annotated region while retaining full neighbourhoods. [Tracking cases and commands](skills/bio-gates/references/edge-suite.md)
+
+`bioopt gate integration` compares batch mixing and cell-type preservation in every supported type and batch of a frozen single-cell cohort. `bioopt prove integration` checks that batch separation and loss of cell identity fail different criteria. [Integration research gate](skills/bio-gates/references/integration.md)
+
+`bioopt audit clusters` reports ARI, NMI, silhouette and the best F1 for each registered cell type. Merging rare epsilon cells into a larger cluster left ARI above 0.999 in two independent human pancreas datasets. [Reproduce the comparison](examples/spatial-resources/README.md#人胰腺稀有细胞群的跨研究复核) · [Metric definitions](skills/bio-gates/references/cluster-audit.md)
 
 The `bioopt` command compares keyed expression tables, AnnData files and normalized VCF calls. It can prove each gate against planted mistakes and fetch checksum-pinned inputs, including Scanpy's raw PBMC3k. Install the companion skill with `auto-optimize install --client codex bio-gates` (or choose `antigravity` or `claude`). Native plugins include the skill.
 
@@ -33,11 +37,11 @@ bioopt gate table fixtures/de-search.tsv result.tsv --key gene --numeric log2FC 
 
 中文指南列出了比较规则、可选依赖和留出集配置。可运行的示例使用两组基因 ID 互不重叠的输入。[生物学门禁指南](skills/bio-gates/references/gates.md) · [表格序列化示例](examples/bio-gates/README.md)
 
-The portable runner now reserves independent seeds for final confirmation and requires the paired effect to clear a predeclared significance threshold. AnnData, VCF and table comparisons support explicitly specified semantic checks. The review records a million-row spatial rerun, a bounded-memory AnnData comparison and corrections to earlier findings. [技术审阅与实测](docs/technical-review.md)
+New portable runs test whether paired gains exceed the declared minimum on independent confirmation seeds and report a lower confidence bound in objective units. AnnData, VCF and table comparisons support explicitly specified semantic checks. The review records a million-row spatial rerun, a bounded-memory AnnData comparison and corrections to earlier findings. [技术审阅与实测](docs/technical-review.md)
 
 ## Deep learning models
 
-For matched-control expression studies, `task: perturbation` selects checkpoints using per-condition delta Pearson and requires rank correlation, direction and magnitude to pass on validation and sealed test data. A declared simple-baseline gain applies in both absolute expression and response space. [Model study configuration](skills/model-optimize/references/studies.md)
+For matched-control expression studies, `task: perturbation` selects checkpoints using per-condition delta Pearson and requires rank correlation, direction and magnitude to pass on validation and sealed test data. A frozen donor gate can require the same metrics to hold within individual donors. A declared simple-baseline gain applies in both absolute expression and response space. [Model study configuration](skills/model-optimize/references/studies.md)
 
 `bioopt model` creates group-disjoint train, validation and test folds, selects PyTorch MLPs across training seeds, and benchmarks inference batch sizes and FP32/BF16 on validation data. Final evaluation binds the held-out fold to one frozen checkpoint and inference policy. The prediction gate also accepts sample-keyed NumPy tensors from other models. Install the client skill with `auto-optimize install --client codex model-optimize`, substituting `antigravity` or `claude` for those clients.
 

@@ -73,6 +73,12 @@ def markdown(study, result, manifest):
                          f"{number(row['delta_spearman'])} | {number(row['delta_rmse'])} | "
                          f"{number(row['direction_agreement'])} | {'通过' if row['passed'] else '未通过'} |")
         for name, row in rows.items():
+            if "donor_gate" in row:
+                d = row["donor_gate"]
+                lines.append(f"- {cell(name)} 有 {d['passing']}/{d['count']} 位供体通过，"
+                             f"预设最低通过率为 {d['min_passing_fraction']:.1%}。")
+                if "lower_bound" in d:
+                    lines.append(f"  同时置信水平 {d['confidence']:.1%}，独立供体通过概率下界为 {d['lower_bound']:.3f}。")
             for kind, evidence in row.get("baseline_comparisons", {}).items():
                 lines.append(f"- {cell(name)} 相对 {kind} 简单基线的 Delta Pearson 增益为 {number(evidence['gain'])}。")
     lines.extend(["", f"划分时输入表的 SHA-256 为 `{manifest['source_sha256']}`。",

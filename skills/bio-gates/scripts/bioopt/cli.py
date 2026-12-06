@@ -21,6 +21,11 @@ def parser():
     commands.add_parser("model", help="grouped model search, tensor gates and held-out evaluation")
     commands.add_parser("pipeline", help="genome kernels, workflow profiles and locked variant truth gates")
     commands.add_parser("measure", help="measure a benchmark's runtime, memory and I/O costs")
+    audit = commands.add_parser("audit", help="inspect scientific metrics on a frozen cohort")
+    cluster = audit.add_subparsers(dest="kind", required=True).add_parser("clusters", help="audit cell-type recovery")
+    cluster.add_argument("expected", type=Path)
+    cluster.add_argument("actual", type=Path)
+    cluster.add_argument("--config", type=Path, required=True)
     gate = commands.add_parser("gate", help="compare a reference output and a candidate")
     formats = gate.add_subparsers(dest="kind", required=True)
     edge = formats.add_parser("edge-suite", help="require the frozen tracking cases on candidate outputs")
@@ -31,6 +36,7 @@ def parser():
                               ("vcf", "normalized VCF records"), ("variant-truth", "benchmark small variants or SVs on confident regions"),
                               ("parquet", "logical Parquet or Arrow rows"),
                               ("arrow", "Arrow IPC file or stream"), ("spatialdata", "local SpatialData Zarr stores"),
+                              ("integration", "assess batch mixing and cell-type preservation on a frozen cohort"),
                               ("stochastic", "paired-seed confidence bounds for clusters, embeddings and spatial domains")):
         sub = formats.add_parser(name, help=description)
         sub.add_argument("expected", type=Path)
@@ -48,6 +54,8 @@ def parser():
         if name == "anndata":
             sub.add_argument("--mode", choices=("strict", "semantic"), default="strict")
             sub.add_argument("--config", type=Path)
+        if name == "integration":
+            sub.add_argument("--config", type=Path, required=True, help="frozen annotations and per-stratum thresholds")
         if name == "stochastic":
             sub.add_argument("--config", type=Path, required=True, help="frozen metrics, thresholds, graph and seeds")
         if name == "table":
@@ -71,7 +79,7 @@ def parser():
             mode.add_argument("--pre-normalized", action="store_true", help="both inputs already use the same normalization")
     prove = commands.add_parser("prove", help="require a positive control and detect planted faults")
     cases = prove.add_subparsers(dest="kind", required=True)
-    for kind in ("table", "anndata", "vcf", "parquet", "arrow", "spatialdata", "stochastic", "edge-suite"):
+    for kind in ("table", "anndata", "vcf", "parquet", "arrow", "spatialdata", "stochastic", "integration", "edge-suite"):
         sub = cases.add_parser(kind)
         if kind == "vcf":
             sub.add_argument("--pre-normalized", action="store_true", help="exercise the pre-normalized gate")
@@ -90,6 +98,9 @@ def parser():
 
 
 def execute(args):
+    if args.command == "audit":
+        from . import cluster_audit
+        return cluster_audit.compare(args.expected, args.actual, args.config)
     if getattr(args, "action", None) == "edge-suite" or getattr(args, "kind", None) == "edge-suite":
         from . import edge_suite
         if args.command == "fixture":
@@ -105,6 +116,9 @@ def execute(args):
         return fixtures.verified(args.id, args.path)
     if args.command == "prove":
         return proofs.prove(args.kind, getattr(args, "pre_normalized", False))
+    if args.kind == "integration":
+        from . import integration
+        return integration.compare(args.expected, args.actual, args.config)
     if args.kind == "stochastic":
         from . import stochastic
         return stochastic.compare(args.expected, args.actual, args.config)

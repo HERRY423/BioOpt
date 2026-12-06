@@ -86,6 +86,21 @@ def group_means(values, inverse, counts):
     return means
 
 
+class ConditionDonorMeans:
+    """One equally weighted absolute expression profile per condition and donor."""
+
+    def __init__(self, conditions, donors):
+        conditions = names(np.asarray(conditions), "conditions", len(conditions), unique=False)
+        donors = names(np.asarray(donors), "donors", len(conditions), unique=False)
+        pairs, inverse, self.counts = np.unique(np.column_stack([conditions, donors]), axis=0,
+                                                return_inverse=True, return_counts=True)
+        self.inverse = inverse.reshape(-1)
+        self.conditions, self.donors = pairs.T
+
+    def means(self, values):
+        return group_means(values, self.inverse, self.counts)
+
+
 def probabilities(values, space):
     values = np.asarray(values, dtype=np.longdouble)
     if space == "probability":
@@ -105,6 +120,8 @@ def units(targets, values, groups):
         raise ValueError("quality gates require matching (samples,) or (samples, outputs) tensors")
     y = targets.reshape(len(targets), -1)
     x = values.reshape(y.shape)
+    if isinstance(groups, ConditionDonorMeans):
+        return groups.means(y), groups.means(x)
     if groups is not None:
         if len(groups) != len(y):
             raise ValueError("group count differs from sample count")

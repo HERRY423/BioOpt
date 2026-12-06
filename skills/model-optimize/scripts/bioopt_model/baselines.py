@@ -2,13 +2,15 @@
 
 import numpy as np
 
-from .metrics import group_means, probabilities, units
+from .metrics import ConditionDonorMeans, group_means, probabilities, units
 
 
 def fit(x, y, groups):
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64).reshape(len(x), -1)
-    if groups is not None:
+    if isinstance(groups, ConditionDonorMeans):
+        x, y = groups.means(x).astype(np.float64), groups.means(y).astype(np.float64)
+    elif groups is not None:
         _, first, inv, sizes = np.unique(groups, return_index=True, return_inverse=True, return_counts=True)
         x = group_means(x, inv, sizes).astype(np.float64)
         y = y[first]

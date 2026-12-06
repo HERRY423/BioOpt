@@ -25,3 +25,16 @@ bioopt model finalize --study ../cortex/run
 一次性独立测试包含 6 只三体小鼠和 8 只对照小鼠。冻结模型的动物级 AUROC 为 0.9583，严格预测门禁通过。按动物重采样 1,000 次，95% 百分位区间为 0.8125 至 1.0000。这个区间反映了仅有 14 只独立测试动物带来的不确定性。
 
 按当前的概率聚合与中位种子规则重新搜索相同开发划分后，选中 `mlp-32-8`，其三种子验证 AUROC 中位数为 0.9375，交付种子为 11。上文的 0.9583 属于先前已封存的测试回执，本次复核只使用训练与验证折。
+
+## 四供体气道响应复核
+
+以下命令读取固定 SHA-256 的 GSE52778 教学导出，按供体匹配四对 untreated/dexamethasone 样本。按来源顺序选取四个对照中计数均至少为 10 的前 32 个基因，在 `log2(1 + x)` 尺度比较响应。面板选择只看对照。参考为实测处理组，用于验证比较器辨识错配的能力。
+
+```console
+python examples/model-optimize/airway_response.py --cache fixtures --out airway-check
+bioopt model response airway-check/reference.npz airway-check/swapped.npz --targets airway-check/targets.npz --controls airway-check/controls.npz --panel airway-check/donor.json
+```
+
+行列一并倒序的等价输出通过逐供体比较。将变化向量循环分给另一供体后，条件平均 Delta Pearson 仍为 1，四位供体的 Delta RMSE 为 0.476 至 0.868，全部超过预设上限 0.05。第二条命令按预期返回 1。输出目录包含原始与错配矩阵、三份面板、数据来源和六项比较回执。[GSE52778](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE52778)
+
+将第二条命令的候选改为 `reordered.npz`、面板改为 `population.json`，可检查四位供体能支持多强的通过率声明。观察到 4/4，通过率为 1。对参考和候选同时取 95% 单侧置信下界后只得到 0.398，低于预设的 0.80，退出码为 1。重复测量同一位供体不会增加分母。[统计方法和适用条件](../../skills/model-optimize/references/studies.md#独立供体通过率的置信下界)

@@ -28,7 +28,7 @@ dependencies = []
 [project.optional-dependencies]
 anndata = ["anndata>=0.10", "h5py", "scipy", "zarr"]
 vcf = ["pysam>=0.22; sys_platform != 'win32'"]
-model = ["numpy", "torch>=2.0"]
+model = ["numpy", "scipy", "torch>=2.0"]
 spatial = ["numpy", "scipy", "scikit-learn", "pyarrow", "zarr"]
 resources = ["psutil", "nvidia-ml-py"]
 bio-all = ["auto-optimize[anndata,vcf,model,spatial,resources]"]
@@ -57,7 +57,7 @@ packages = ["src/auto_optimize", "skills/bio-gates/scripts/bioopt", "skills/mode
 "skills" = "auto_optimize/skills"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/", "skills/", "tests/", "examples/", "docs/codex-windows.md", "docs/clients.md", "docs/technical-review.md", "README.md", "CHANGELOG.md", "LICENSE", ".claude-plugin/", ".codex-plugin/", ".antigravity-plugin/", ".agents/plugins/marketplace.json"]
+include = ["src/", "skills/", "tests/", "examples/", "docs/codex-windows.md", "docs/clients.md", "docs/technical-review.md", "README.md", "CHANGELOG.md", "LICENSE", ".claude-plugin/", ".codex-plugin/", ".antigravity-plugin/", ".agents/plugins/marketplace.json", ".github/workflows/deployment-replay.yml"]
 exclude = ["__pycache__", "*.pyc"]
 
 [tool.pytest.ini_options]

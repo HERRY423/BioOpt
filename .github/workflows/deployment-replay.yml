@@ -1,0 +1,109 @@
+name: Cross-platform verification replay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  search:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --no-deps .
+      - name: Prepare confirmed searches using the public expression fixtures
+        shell: bash
+        run: |
+          python examples/bio-gates/deployment_replay.py --out "$RUNNER_TEMP/pilot/good" \
+            --target windows win32 x86_64 --target macos darwin arm64
+          python examples/bio-gates/deployment_replay.py --out "$RUNNER_TEMP/pilot/fault" \
+            --target windows win32 x86_64 --fault-on-platform win32
+          tar -czf "$RUNNER_TEMP/search.tar.gz" -C "$RUNNER_TEMP" pilot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-search
+          path: ${{ runner.temp }}/search.tar.gz
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: good-package
+          path: ${{ runner.temp }}/pilot/good/package
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fault-package
+          path: ${{ runner.temp }}/pilot/fault/package
+          retention-days: 3
+
+  verify:
+    needs: search
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2022, target: windows, case: good, expected: 0}
+          - {os: macos-15, target: macos, case: good, expected: 0}
+          - {os: windows-2022, target: windows, case: fault, expected: 1}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --no-deps .
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.case }}-package
+          path: ${{ runner.temp }}/package
+      - name: Reconstruct both Git snapshots and verify the native outcome
+        shell: python
+        run: |
+          import json, os, pathlib, subprocess, sys
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          result = subprocess.run([sys.executable, "skills/auto-optimize/scripts/autoopt.py", "verify-package",
+                                   "--package", str(root/"package"), "--target", "${{ matrix.target }}",
+                                   "--out", str(root/"receipt")])
+          assert result.returncode == ${{ matrix.expected }}
+          receipt = json.loads((root/"receipt/verification.json").read_text(encoding="utf-8"))
+          assert receipt["status"] == ("pass" if ${{ matrix.expected }} == 0 else "different")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receipt-${{ matrix.case }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/receipt
+          retention-days: 3
+
+  collect:
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: public-search
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: receipt-*
+          path: ${{ runner.temp }}/receipts
+      - run: tar -xzf "$RUNNER_TEMP/search.tar.gz" -C "$RUNNER_TEMP"
+      - name: Check both target receipts and the held-back patch
+        shell: python
+        run: |
+          import os, pathlib, subprocess, sys
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          def accept(case, target):
+              run = root/"pilot"/case/"run"
+              receipt = root/"receipts"/f"receipt-{case}-{target}"/"verification.json"
+              return subprocess.run([sys.executable, "skills/auto-optimize/scripts/autoopt.py",
+                                     "--run", str(run), "accept-verification", "--receipt", str(receipt), "--logs", str(receipt.parent)]).returncode
+          patch = root/"pilot/good/run/winner.patch"
+          assert accept("good", "windows") == 0 and not patch.exists()
+          assert accept("good", "macos") == 0 and patch.stat().st_size > 0
+          assert accept("fault", "windows") != 0 and not (root/"pilot/fault/run/winner.patch").exists()

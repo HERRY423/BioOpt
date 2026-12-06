@@ -364,7 +364,15 @@ def markdown_pair(paired):
     if paired.get("p_value") is not None:
         lines.append(f"- Paired sign-test p-value **{md(paired['p_value'])}**")
     if "alpha" in paired and "independent_seeds" in paired:
-        lines.append(f"- Independent seeds **{paired['independent_seeds']}**, two-sided alpha **{paired['alpha']}**")
+        side = "one-sided" if paired.get("minimum_effect") else "two-sided"
+        lines.append(f"- Independent seeds **{paired['independent_seeds']}**, {side} alpha **{paired['alpha']}**")
+    if paired.get("minimum_effect"):
+        effect = paired["minimum_effect"]
+        lines.append(f"- Seeds exceeding the {md(effect['min_gain_pct'])}% floor "
+                     f"**{effect['pairs_above_minimum']}/{paired['independent_seeds']}**")
+        lower = effect["lower_excess_bound"]
+        lines.append(f"- {effect['confidence']:.1%} lower bound on median excess gain (objective units) "
+                     f"**{md(lower) if lower is not None else 'unbounded below'}**")
     if paired.get("basis") == "feasibility" and "feasibility_p_value" in paired:
         lines.append(f"- Feasibility sign-test p-value **{md(paired['feasibility_p_value'])}**")
     if paired.get("error"):
@@ -471,9 +479,17 @@ def chinese_report(run, state, rows, settings):
         if not result:
             continue
         verdict = "通过" if result["confirmed"] else "未通过"
+        endpoint = "超过最低收益的单侧符号检验" if result.get("minimum_effect") else "主目标双侧符号检验"
         lines += [f"### {title}", "", f"结论 **{verdict}**，独立种子 {md(result.get('independent_seeds'))} 个，"
-                  f"主目标双侧符号检验 p = {md(result.get('p_value'))}，α = {md(result.get('alpha'))}。",
+                  f"{endpoint} p = {md(result.get('p_value'))}，α = {md(result.get('alpha'))}。",
                   f"基线中位数 {md(result.get('baseline_median'))}，候选中位数 {md(result.get('winner_median'))}。"]
+        if result.get("minimum_effect"):
+            effect = result["minimum_effect"]
+            lower = effect["lower_excess_bound"]
+            bound = md(lower) if lower is not None else "无有限下界"
+            lines.append(f"{effect['pairs_above_minimum']}/{result['independent_seeds']} 个种子的收益严格超过 "
+                         f"{md(effect['min_gain_pct'])}%，超额收益中位数的 {effect['confidence']:.1%} 单侧下界为 "
+                         f"{bound}（主目标单位）。")
         if result.get("basis") == "feasibility":
             lines.append(f"以资源上限达标为确认依据，配对检验 p = {md(result['feasibility_p_value'])}。")
         if result.get("runs"):
@@ -1098,6 +1114,11 @@ function pairedPanel(id, title, paired) {
     summary.push("A0 median " + format(paired.baseline_median), "Selected median " + format(paired.winner_median));
   }
   if (hasNumber(paired.median_paired_gain)) summary.push("Median paired gain " + format(paired.median_paired_gain));
+  if (paired.minimum_effect) {
+   const effect = paired.minimum_effect;
+   summary.push(effect.pairs_above_minimum + "/" + paired.independent_seeds + " above the " + format(effect.min_gain_pct) + "% floor");
+   summary.push("Lower bound on excess gain " + (hasNumber(effect.lower_excess_bound) ? format(effect.lower_excess_bound) : "unbounded below"));
+  }
   if (hasNumber(paired.p_value)) summary.push("Sign-test p " + format(paired.p_value));
   const rows = paired.runs || [];
   if (hasNumber(paired.pairs_favoring_winner)) {

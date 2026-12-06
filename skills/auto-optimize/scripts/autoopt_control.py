@@ -71,7 +71,7 @@ LIMITS = {"max_trials", "max_hours", "max_stages", "max_reported_tokens", "timeo
 
 def settings(spec):
     result = {key: value for key, value in spec.items() if key in LIMITS | {
-        "metric", "direction", "observe", "resources", "confirmation_alpha", "confirmation_basis"}}
+        "metric", "direction", "observe", "resources", "confirmation_alpha", "confirmation_basis", "confirmation_test"}}
     if "seeds" in spec:
         result["confirmation_seeds"] = confirmation_seeds(spec)
     result["heldout_required"] = "heldout" in spec
@@ -120,6 +120,33 @@ def sign_test(positive, negative):
     total = positive + negative
     tail = sum(math.comb(total, k) for k in range(min(positive, negative) + 1))
     return min(1.0, 2 * tail / 2**total)
+
+
+def minimum_effect(by_seed, sign, pct, alpha):
+    """One-sided exact sign test and order-statistic bound for paired excess in metric units."""
+    excesses = []
+    for seed, block in by_seed.items():
+        excess = statistics.median(sign * (r["baseline"] - r["winner"]) - abs(r["baseline"]) * (pct / 100)
+                                   for r in block)
+        if not math.isfinite(excess):
+            raise ValueError("nonfinite paired gain over the minimum")
+        excesses.append({"seed": seed, "measurements": len(block), "excess": excess})
+    values = sorted(item["excess"] for item in excesses)
+    n = len(values)
+    wins = sum(x > 0 for x in values)
+    denom = 1 << n
+    # Under a null median <= 0, strict exceedances have probability at most 1/2.
+    # Treat ties as non-exceedances. The same binomial tail inverts to a lower bound.
+    p = sum(math.comb(n, j) for j in range(n - wins + 1)) / denom
+    rank, tail = 0, 0
+    for j in range(n):
+        tail += math.comb(n, j)
+        if tail / denom > alpha:
+            break
+        rank = j + 1
+    return {"min_gain_pct": pct, "pairs_above_minimum": wins, "ties_at_minimum": values.count(0),
+            "median_excess": statistics.median(values), "lower_excess_bound": values[rank - 1] if rank else None,
+            "confidence": 1 - alpha, "p_value": p, "by_seed": excesses}
 
 
 def confirmation_seeds(spec, rng=None):
@@ -177,6 +204,15 @@ def assess(rows, spec):
         "observed": {name: {side: statistics.median(statistics.median(r["observed"][side][name] for r in block)
                                 for block in by_seed.values()) for side in sides} for name in spec["observe"]},
     }
+    test = spec.get("confirmation_test")
+    if test is not None and test != "paired_minimum":
+        raise ValueError("unknown confirmation test")
+    if test == "paired_minimum" and basis != "feasibility":
+        effect = minimum_effect(by_seed, sign, spec["min_gain_pct"], alpha)
+        result.update(minimum_effect=effect, zero_gain_p_value=p, p_value=effect["p_value"],
+                      method="one-sided exact sign test of paired excess over the minimum by seed",
+                      confirmed=bool(effect["p_value"] <= alpha and median_gain > 0 and median_gain >= minimum
+                                     and sign * (baseline - winner) >= minimum))
     if caps:
         def failures(block, side):
             return violations({k: [r[side] if k == spec["metric"] else r["observed"][side][k]
@@ -226,9 +262,14 @@ def performance_confirmed(state):
         design = reservation.get("design")
         if (not isinstance(design, dict) or not winner.get("commit") or design.get("candidate") != winner["commit"]
                 or design.get("baseline") != state["baseline"].get("commit")
-                or design.get("min_gain_pct") != settings.get("min_gain_pct")):
+                or design.get("min_gain_pct") != settings.get("min_gain_pct")
+                or design.get("confirmation_test") != settings.get("confirmation_test")):
             return False
-    elif any(h.get("paired") for h in state.get("finish_history", [])):
+        if "confirmation_test" in settings and (
+                design.get("basis") != settings.get("confirmation_basis") or design.get("alpha") != settings.get("confirmation_alpha")
+                or design.get("seeds") != settings.get("confirmation_seeds")):
+            return False
+    elif "confirmation_test" in settings or any(h.get("paired") for h in state.get("finish_history", [])):
         return False
     for name in settings.get("heldout_checks", []):
         verdicts = state.get("heldout_checks", {}).get(name, {})
@@ -383,6 +424,13 @@ def evidence_scope(state):
     if not paired.get("error") and basis and numbers(paired.get("alpha"), 0) and numbers(p, 0):
         facts.append(f"Paired confirmation ({paired['basis']}): p = {p:.5g}, alpha = {paired['alpha']:.5g}, "
                      f"{paired['independent_seeds']} distinct seeds.")
+    if basis == "objective" and "minimum_effect" in paired:
+        effect = paired["minimum_effect"]
+        lower = effect["lower_excess_bound"]
+        bound = f"{lower:.5g}" if lower is not None else "unbounded below"
+        facts.append(f"The null hypothesis is that median excess over each pair's {effect['min_gain_pct']:g}% floor is at most zero. "
+                     f"{effect['pairs_above_minimum']} of {paired['independent_seeds']} seeds exceeded it. "
+                     f"The {effect['confidence']:.1%} lower bound on excess gain is {bound} in objective units.")
     if state.get("confirmation", {}).get("status") == "spent":
         facts.append("The run's independent confirmation was already spent. This selection is exploratory.")
     if state.get("confirmation", {}).get("status") == "different":

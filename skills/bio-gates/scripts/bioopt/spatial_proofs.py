@@ -89,5 +89,80 @@ def stochastic_proof(root):
     local_fault = stochastic.compare(expected, moved_local, spec)["metrics"]
     if local_fault["local_moran"]["passed"] or not all(v["passed"] for k, v in local_fault.items() if k != "local_moran"):
         raise Difference("local Moran did not isolate the relocated neighbourhood fault")
-    return {"gate": "stochastic", "local_fault": local_fault, "reversed_signal": reversed_metrics, "positive_control": control["metrics"],
+    regional = root / "regional"
+    regional.mkdir()
+    return {"gate": "stochastic", "small_region": regional_proof(regional), "local_fault": local_fault, "reversed_signal": reversed_metrics, "positive_control": control["metrics"],
             "detected": fault["metrics"], "seeds": len(seeds)}
+
+
+def integration_proof(root):
+    import numpy as np
+    from . import integration
+
+    # Every cell type has all three batches. Interleave batches along each line.
+    cells = np.arange(144)
+    label, origins = np.repeat(["type-A", "type-B"], len(cells)), np.tile(cells % 3, 2)
+    ids = np.array([f"c{i:04}" for i in range(len(label))])
+    x = np.tile(cells, 2).astype(float)
+    y = np.repeat([0, 1000], len(cells))
+    points = np.column_stack([x, y])
+    meta = root / "metadata.npz"
+    np.savez(meta, ids=ids, batches=origins.astype(str), labels=label)
+    design = {"metadata": meta.name, "labels": ["type-A", "type-B"], "k": 12, "alpha": .05,
+              "min_mixing_acceptance": .80, "min_label_purity": .85, "max_mixing_drop": .1, "max_purity_drop": .1}
+    config = root / "integration.json"
+    config.write_text(json.dumps(design), encoding="utf-8")
+    reference = root / "reference.npz"
+    np.savez(reference, ids=ids, embedding=points)
+    def check(name, embedding):
+        path = root / (name + ".npz")
+        np.savez(path, ids=ids[::-1], embedding=embedding[::-1])
+        return integration.compare(reference, path, config)
+    control = check("rigid", np.column_stack([-y, x]))
+    batch = check("batch-split", np.column_stack([x, y + 250 * origins]))
+    biology = check("type-loss", np.column_stack([x, y / 10000]))
+    def every_check(result, name, desired):
+        return all(s["checks"][name] == desired for rows in result["strata"].values() for s in rows.values())
+    if (control["status"] != "pass" or not every_check(batch, "mixing", False) or not every_check(batch, "purity", True)
+            or not every_check(biology, "mixing", True) or not every_check(biology, "purity", False)):
+        raise Difference("integration positive control or selective batch/biology challenge failed")
+    return {"gate": "integration", "control": control, "batch_separation": batch, "type_loss": biology}
+
+
+def regional_proof(root):
+    import numpy as np
+    from . import stochastic
+
+    # A rigid rotation of values around the small ring preserves its global edge products.
+    n, rare = 1024, 8
+    ids = np.array([f"s{i:04}" for i in range(n)])
+    regions = np.where(np.arange(n) < rare, "island", "main")
+    index = np.arange(n)
+    dest = (index + 1) % n
+    dest[[rare - 1, n - 1]] = [0, rare]
+    np.savez(root / "graph.npz", ids=ids, edges=np.column_stack([index, dest]), regions=regions)
+    base = (10 + index % 7).astype(float)
+    base[:rare] = [2, 0, 4, 1, 5, -2, -1, 3]
+    moved = base.copy()
+    moved[:rare] = np.roll(base[:rare], 2)
+    expected, actual = root / "baseline", root / "relocated"
+    expected.mkdir()
+    actual.mkdir()
+    seeds = list(range(8))
+    for seed in seeds:
+        for path, signal in ((expected, base), (actual, moved)):
+            np.savez(path / f"seed-{seed}.npz", ids=ids, signal=signal + seed)
+    def assess(rule):
+        config = root / "spatial.json"
+        metrics = {"moran": {"max_delta": 1e-9}, "hotspot": {"fraction": .1, "min": 1},
+                   "local_moran": {"max_delta": .05, "sample_seed": 173, **rule}}
+        config.write_text(json.dumps({"graph": "graph.npz", "seeds": seeds, "metrics": metrics}), encoding="utf-8")
+        return stochastic.compare(expected, actual, config)
+    uniform = assess({"max_sites": 16})
+    stratified = assess({"region_sites": {"main": 8, "island": 8}})
+    if (uniform["status"] != "pass" or stratified["metrics"]["local_moran"]["passed"]
+            or not all(stratified["metrics"][k]["passed"] for k in ("moran", "hotspot"))
+            or any(r["local_moran_by_region"]["main"] > 1e-9 for r in stratified["runs"])):
+        raise Difference("regional local Moran did not isolate the small-region fault")
+    return {"uniform": uniform["metrics"], "stratified": stratified["metrics"],
+            "coverage": stratified["local_moran_coverage"], "first_seed": stratified["runs"][0]}

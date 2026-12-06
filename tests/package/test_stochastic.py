@@ -83,3 +83,38 @@ def test_hotspot_cutoff_ties_use_all_observation_ids():
     assert stochastic.hotspot_overlap(signal, moved, .4) == .5
     with pytest.raises(ValueError, match="no localized hotspot"):
         stochastic.hotspot_overlap(signal, np.ones(5), .4)
+
+
+def test_region_budgets_align_with_graph_and_keep_full_neighborhoods(tmp_path):
+    n = 19
+    ids = np.array([f"id-{i:02}" for i in range(n)])
+    edges = np.column_stack([np.arange(17), np.arange(1, 18)])
+    w = np.linspace(.5, 1, len(edges))
+    labels = np.array(["a"] * 14 + ["b"] * 5)
+    z = np.random.default_rng(55).normal(size=n)
+    rule = {"region_sites": {"a": 3, "b": 12}, "sample_seed": 53}
+    oracle = stochastic.LocalMoran(ids, (*edges.T, w), {}).values(z)
+    for order in (np.arange(n), np.random.default_rng(1).permutation(n)):
+        np.savez(tmp_path/"graph.npz", ids=ids[order], regions=labels[order],
+                 edges=np.argsort(order)[edges[::-1]], weights=w[::-1])
+        obs, graph, regions = stochastic.read_graph(tmp_path/"graph.npz", with_regions=True)
+        sampled = stochastic.LocalMoran(obs, graph, rule, regions)
+        assert sampled.values(z) == pytest.approx(oracle[sampled.sites])
+        assert sampled.coverage["regions"]["b"] == {"total": 5, "eligible_sites": 4, "sites": 4, "isolates": 1}
+        if order[0] == 0:
+            digest = sampled.coverage["site_ids_sha256"]
+        else:
+            assert sampled.coverage["site_ids_sha256"] == digest
+    for bad, error in (({**rule, "region_sites": {"a": 5}}, "every frozen region"),
+                       ({**rule, "region_sites": {"a": 1, "b": 1, "c": 1}}, "nonisolated")):
+        tag = regions.copy()
+        if "c" in bad["region_sites"]:
+            tag[-1] = "c"
+        with pytest.raises(ValueError, match=error):
+            stochastic.LocalMoran(obs, graph, bad, tag)
+    config = tmp_path/"config.json"
+    for bad in ({"max_sites": 1, **rule}, {**rule, "region_sites": {"a": 0}}, {"region_sites": {"a": 1}}):
+        config.write_text(json.dumps({"seeds": list(range(8)), "graph": "graph.npz",
+                                     "metrics": {"local_moran": {"max_delta": 0, **bad}}}))
+        with pytest.raises(ValueError):
+            stochastic.read_config(config)

@@ -45,5 +45,55 @@
       "https://falexwolf.de/data/pbmc3k_raw.h5ad",
       "https://raw.githubusercontent.com/blackbox-genesis/nanotransfer/57296d9510b124aed7d4746102fb020872cc1822/data/pbmc3k_raw.h5ad"
     ]
+  },
+  "airway-counts": {
+    "filename": "airway_scaledcounts.csv",
+    "split": "unsplit",
+    "origin": "GSE52778, four human airway smooth muscle donor lines, matched untreated and dexamethasone samples. BGGN213 teaching export.",
+    "registry": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE52778",
+    "sha256": "4d34df15affa22fa5d5539874e148378ea18db1c9d731d175ef1b9f73cbc2927",
+    "urls": [
+      "https://raw.githubusercontent.com/bioboot/bggn213_W19/c0f7f4d71eef0e3c6d7f002ea117a1d786e6da71/class-material/airway_scaledcounts.csv"
+    ]
+  },
+  "airway-metadata": {
+    "filename": "airway_metadata.csv",
+    "split": "unsplit",
+    "origin": "GSE52778, four human airway smooth muscle donor lines, matched untreated and dexamethasone samples. BGGN213 teaching export.",
+    "registry": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE52778",
+    "sha256": "05bd7e78a0ca5b2a2f60ec715296381ca19f31a8c5a51e70c9f60583fa9fcf97",
+    "urls": [
+      "https://raw.githubusercontent.com/bioboot/bggn213_W19/c0f7f4d71eef0e3c6d7f002ea117a1d786e6da71/class-material/airway_metadata.csv"
+    ]
+  },
+  "harmony-cell-lines": {
+    "filename": "cell_lines.rda",
+    "split": "unsplit",
+    "origin": "Harmony package example with measured 10x Jurkat and 293T cells, scaled PCs and source annotations.",
+    "registry": "https://github.com/immunogenomics/harmony/blob/7e21bd6629b628099735395f57a47d11f873b2ee/R/data.R",
+    "sha256": "15452546366b588da963746c1b6257acbd4e19d4c7f63fd53b100448a01c673d",
+    "urls": [
+      "https://raw.githubusercontent.com/immunogenomics/harmony/7e21bd6629b628099735395f57a47d11f873b2ee/data/cell_lines.rda"
+    ]
+  },
+  "pancreas-baron": {
+    "filename": "baron.loom",
+    "split": "unsplit",
+    "origin": "Baron et al. human pancreatic single-cell atlas (2016). scVI-data Loom export with published cell-type labels.",
+    "registry": "https://doi.org/10.1016/j.cels.2016.08.011",
+    "sha256": "27533e1473bbdc71734c301132a4fab3591a809d1141e43ad5c05d6b79eee499",
+    "urls": [
+      "https://raw.githubusercontent.com/YosefLab/scVI-data/9a647afc8893604fa11024ddcd5fc5bb22b8e50e/baron.loom"
+    ]
+  },
+  "pancreas-muraro": {
+    "filename": "muraro.loom",
+    "split": "unsplit",
+    "origin": "Muraro et al. human pancreatic single-cell atlas (2016). scVI-data Loom export with published cell-type labels.",
+    "registry": "https://doi.org/10.1016/j.cels.2016.09.002",
+    "sha256": "2eae967dda7ce901e119290ca0d28e01a4f5849ad2834e21b0acbe44ca30181c",
+    "urls": [
+      "https://raw.githubusercontent.com/YosefLab/scVI-data/9a647afc8893604fa11024ddcd5fc5bb22b8e50e/muraro.loom"
+    ]
   }
 }

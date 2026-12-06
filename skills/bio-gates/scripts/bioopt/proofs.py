@@ -87,6 +87,9 @@ def anndata_cases(root):
 def prove(kind, pre_normalized=False):
     with TemporaryDirectory(prefix="bioopt-proof-") as directory:
         root = Path(directory)
+        if kind == "integration":
+            from .spatial_proofs import integration_proof
+            return integration_proof(root)
         if kind == "stochastic":
             from .spatial_proofs import stochastic_proof
             return stochastic_proof(root)
