@@ -387,3 +387,9 @@ stdout: [] stderr: [0.3.3-r521]
 ```
 
 </details>
+
+## Automated search and verification
+
+The verification table records 6 successful reruns and 2 manual checks.
+
+BioOpt generated this record for an AI-assisted optimization workflow.

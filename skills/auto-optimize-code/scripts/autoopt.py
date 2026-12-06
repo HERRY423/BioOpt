@@ -42,6 +42,7 @@ import argparse
 import threading
 import tempfile
 import hashlib
+import math
 import platform
 import statistics
 import subprocess
@@ -3984,7 +3985,7 @@ def check_compare(root, config, identifier, commit, fresh=False):
 	return record
 
 
-def run_paired(config, a, b, log, threads=None):
+def run_paired(config, a, b, log, threads=None, alpha=0.005):
 	"""paired.py on the task's timing probe; at `threads`, every common
 	thread-pool variable is set to it. A comparison that `after.
 	pair_cap_hours` would not hold is `over cap`, and one of whose runs was
@@ -3993,7 +3994,8 @@ def run_paired(config, a, b, log, threads=None):
 
 	after = dict(AFTER_DEFAULTS, **(config.get('after') or {}))
 	command = [sys.executable, os.path.join(SCRIPTS, 'paired.py'), '--a', a,
-		'--b', b, '--cmd', config['checks']['time'], '--json', '--log', log]
+		'--b', b, '--cmd', config['checks']['time'], '--json', '--log', log,
+		'--alpha', str(alpha)]
 
 	if after.get('pair_cap_hours'):
 		command += ['--cap-hours', str(after['pair_cap_hours'])]
@@ -4012,6 +4014,8 @@ def run_paired(config, a, b, log, threads=None):
 	data = json.loads(done.stdout)
 	return {'verdict': data['verdict'], 'median': data['median_b_minus_a'],
 		'pairs': data['pairs'], 'wins': data['b_better_in'], 'p': data['p'],
+		'raw_p': data['raw_p'], 'planned_looks': data['planned_looks'],
+		'alpha': alpha, 'method': data['method'],
 		'threads': threads}
 
 
@@ -4218,19 +4222,36 @@ def run_final(root, config, winner):
 			label(root, winner)))
 
 	folder = os.path.join(root, 'final')
-	a = export_tree(root, commits[0], os.path.join(folder, commits[0][:12]))
-	b = export_tree(root, commits[winner], os.path.join(folder,
-		commits[winner][:12]))
-	record = {'winner': winner, 'original': 0, 'created': now(),
-		'paired': run_paired(config, a, b, os.path.join(folder, 'paired.log'))}
-
-	# Not after a main comparison that was not made: it would cost as much.
-	if checks.get('threads') and record['paired']['verdict'] not in ('error',
-			'over cap', 'timed out'):
-		record['threads'] = run_paired(config, a, b, os.path.join(folder,
-			'threads.log'), threads=checks['threads'])
-
-	write_json(os.path.join(root, 'final.json'), record)
+	os.makedirs(folder, exist_ok=True)
+	design = {'baseline': commits[0], 'candidate': commits[winner],
+		'time': checks['time'], 'threads': checks.get('threads'),
+		'cap_hours': (config.get('after') or {}).get('pair_cap_hours', AFTER_DEFAULTS['pair_cap_hours'])}
+	# Reserve before observing any timing, including failed or interrupted attempts.
+	# Across attempts, sum 1/(j*(j+1)) = 1. Both thread settings share each allocation.
+	ledger_path = os.path.join(folder, 'confirmations.json')
+	with Lock(folder):
+		ledger = read_json(ledger_path) if os.path.exists(ledger_path) else []
+		record = next((r['result'] for r in ledger if r['design'] == design
+			and 'result' in r and r['result']['paired']['verdict'] not in
+			('error', 'over cap', 'timed out')), None)
+		if record is None:
+			j = len(ledger) + 1
+			alpha = 0.005 / (j * (j + 1) * (2 if checks.get('threads') else 1))
+			entry = {'attempt': j, 'design': design, 'alpha': alpha}
+			ledger.append(entry)
+			write_json(ledger_path, ledger)
+			a = export_tree(root, commits[0], os.path.join(folder, commits[0][:12]))
+			b = export_tree(root, commits[winner], os.path.join(folder, commits[winner][:12]))
+			record = {'winner': winner, 'original': 0, 'created': now(), 'design': design,
+				'attempt': j, 'family_alpha': 0.005,
+				'paired': run_paired(config, a, b, os.path.join(folder, 'paired.log'), alpha=alpha)}
+			if checks.get('threads') and record['paired']['verdict'] not in (
+					'error', 'over cap', 'timed out'):
+				record['threads'] = run_paired(config, a, b, os.path.join(folder,
+					'threads.log'), threads=checks['threads'], alpha=alpha)
+			entry['result'] = record
+			write_json(ledger_path, ledger)
+		write_json(os.path.join(root, 'final.json'), dict(record, winner=winner))
 
 	for key, name in (('paired', 'paired'), ('threads', 'at {} threads, '
 			'paired'.format(checks.get('threads')))):
@@ -4481,6 +4502,20 @@ def gain_line(config, first, last):
 	return text
 
 
+def statistical_summary(root, ended):
+	"""Separate exploratory iterations from the alpha reserved for final timings."""
+	trials = ended.get('counts', {}).get('iterations', 0)
+	ledger = os.path.join(root, 'final', 'confirmations.json')
+	attempts = len(read_json(ledger)) if os.path.isfile(ledger) else 0
+	paired = ended.get('paired') or {}
+	family = 0.005
+	return {'exploratory_trials': trials, 'nominal_alpha': family,
+		'hypothetical_independent_uncorrected_fwer': -math.expm1(trials * math.log1p(-family)),
+		'reserved_confirmations': attempts if attempts or not paired else None,
+		'allocated_fwer_upper_bound': family * attempts / (attempts + 1) if attempts
+		and (not paired or paired.get('family_alpha') == family) else None}
+
+
 def ended_markdown(root, config, ended):
 	"""`ended.md`: the summary of what the search produced, every number
 	read from result.json and final.json."""
@@ -4529,11 +4564,21 @@ def ended_markdown(root, config, ended):
 				if 'median' in t else '')
 
 		lines.append(line + '.')
+	elif config.get('checks', {}).get('time'):
+		lines.append('- No paired timing was recorded for the selected revision.')
 	else:
 		lines.append('- No paired timing: the search has no timing probe '
 			'(`checks.time`), so the medians are the result.')
 
-	lines += ['- Every number here was measured inside the search, on its own '
+	design = ended.get('statistical_design') or statistical_summary(root, ended)
+	lines += ['- {} exploratory iterations. If each were an independent unadjusted test at '
+		'alpha {:g}, the theoretical chance of at least one false positive would be {:.2%}.'
+		.format(design['exploratory_trials'], design['nominal_alpha'], design['hypothetical_independent_uncorrected_fwer'])]
+	if design['allocated_fwer_upper_bound'] is not None:
+		lines.append('- Across {} reserved confirmation attempts, the allocated family-wise error bound '
+			'is {:.3%} under independent fair paired signs.'.format(design['reserved_confirmations'],
+			design['allocated_fwer_upper_bound']))
+	lines += ['- Performance was measured inside the search, on its own '
 		'input and machine.', '', '## Winning iterations, by category', '']
 	by_category = {}
 
@@ -4580,6 +4625,7 @@ def refresh_notes(root):
 
 
 def write_ended(root, config, ended):
+	ended['statistical_design'] = statistical_summary(root, ended)
 	write_json(ended_path(root), ended)
 	refresh_notes(root)
 
@@ -4836,6 +4882,7 @@ def record_winner_change(root, config, identifier):
 	ended.setdefault('winner_changes', []).append({'id': identifier,
 		'label': label(root, identifier), 'title': meta.get('title'),
 		'previous': ended['winner']['id'], 'promoted_at': now()})
+	ended['paired'] = None
 	ended['winner'] = winner_record(root, config, identifier)
 	ended['medians']['winner'] = ended['winner']['median']
 	ended['winning_iterations'] = winning_iterations(root, config, identifier)

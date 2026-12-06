@@ -19,8 +19,7 @@ the optimization is.
 `$WORK/tests/work/` and from the clone, the document writer writes only what no table
 can say, and `tests_pr_body.py` renders the two: every count, total,
 percentage and ranking is computed from the tables. The body says what the
-suite is and what it checks. It does not name the tool that wrote it, and it
-does not describe any check other than the ones step 1 ran.
+suite is and what it checks. The body ends with the BioOpt AI-assistance disclosure. Its results describe the checks step 1 ran.
 
 ## Its shape
 

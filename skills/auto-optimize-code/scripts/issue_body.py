@@ -866,7 +866,7 @@ def comment_text(numbers, sections, titles):
 		for number in numbers]) + '\n'
 
 
-def render(bugs, fields, rows, limit):
+def render(bugs, fields, rows, limit, compact=False):
 	"""The body, and the comments the moved reproductions fill, as a list of
 	(the numbers of the bugs in it, its text)."""
 
@@ -898,7 +898,11 @@ def render(bugs, fields, rows, limit):
 			parts.append(MOVED_NOTE.format(comment_name(where[bug['number']]))
 				if bug['number'] in where else sections[bug['number']])
 
-		return '\n\n'.join(parts) + '\n'
+		rerun = sum(row.get('status') == 'pass' for row in rows.values())
+		manual = sum(row.get('status') == 'manual' for row in rows.values())
+		footer = attribution.footer('The verification table records {} successful reruns and {} manual checks.'
+			.format(rerun, manual), compact)
+		return '\n\n'.join(parts + [footer]) + '\n'
 
 	moved, groups = [], []
 	body = assemble(groups)
@@ -953,7 +957,7 @@ def render_command(args):
 	if problems:
 		return refuse(problems)
 
-	body, comments = render(bugs, fields, rows, args.limit)
+	body, comments = render(bugs, fields, rows, args.limit, args.compact_disclosure)
 
 	import lint_text
 
@@ -1402,7 +1406,7 @@ def filing_problems(args, body_path, title, body, comments):
 		problems.add('inputs: ' + problem)
 
 	if not issues:
-		again, extra = render(bugs, fields, rows, args.limit)
+		again, extra = render(bugs, fields, rows, args.limit, attribution.EVIDENCE_HEADING not in body.splitlines())
 
 		if again != body or [text for _, text in extra] != [text for _, text
 				in comments]:
@@ -1980,6 +1984,7 @@ def main(argv=None):
 	sub = parser.add_subparsers(dest='command', required=True)
 
 	render_parser = sub.add_parser('render', help='write the body (the default)')
+	render_parser.add_argument('--compact-disclosure', action='store_true', help='use a one-line provenance footer')
 	render_parser.add_argument('dir', nargs='?', help=DIR_HELP)
 	render_parser.add_argument('--title', help='the issue\'s title, checked by '
 		'attribution.py: a capital letter first, no closing period, at most '

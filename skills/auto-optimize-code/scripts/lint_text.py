@@ -66,11 +66,11 @@ WORDS = (
 		r"calls|rate|position|positions|\d))|\bbase (?:build|binary|time|"
 		r'median|iteration)\b', 'name the target branch (`main`)'),
 	('stock', r'\bstock\b', 'name the target branch or its release'),
-	('tool', r'\bauto-optimize\b(?!/)|\bProgrammable Genomics\b', 'a '
-		'posted document does not name the tool or the lab'),
+	('tool', r'\bauto-optimize\b(?!/)|\bProgrammable Genomics\b', 'reserve '
+		'institutional credits for the project documentation'),
 	('notice', r'(?i)\bgenerated (?:with|by) \[?claude\b|\bwritten (?:by|with) '
-		r'(?:claude|an? (?:ai|llm|model))\b', 'a posted document says '
-		'nothing of how it was written'),
+		r'(?:claude|an? (?:ai|llm|model))\b', 'use the fixed '
+		'BioOpt provenance footer'),
 )
 # Read in a label: a table cell with no sentence.
 STRICT = (

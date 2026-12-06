@@ -24,3 +24,11 @@ python skills/auto-optimize/scripts/autoopt.py --run ../bio-run finish
 ```
 
 Inspect `logs/heldout/winner/gate.stdout.log` for the held-out row count and `final/final-report.md` for both sets of paired measurements. Dropping a gene fails the gate before the runner scores its smaller file.
+
+To check a second schema with measured frequencies for four population groups, run `bioopt fixture edge-suite --dir SPEC/edge` before initialization. Add `edge` to `files` and add the following top-level config field. The frozen driver runs the current worktree's writer into a fresh directory and compares the resulting file at final confirmation.
+
+```json
+{"heldout_checks":{"population":["{python}","{spec}/driver.py","population","{spec}/edge"]}}
+```
+
+A writer that keeps expression values intact and swaps AFR and EUR population identifiers will fail this case even if its output is smaller. [Edge suite](../../skills/bio-gates/references/edge-suite.md)

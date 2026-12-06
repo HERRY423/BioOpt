@@ -15,3 +15,5 @@ Use `references/stochastic.md` for the clustering, embedding and spatial templat
 2. Run `bioopt prove table`, `bioopt prove anndata` or `bioopt prove vcf` with the same interpreter and VCF mode as the benchmark. Prove the actual workload driver on a known-good output and a domain-relevant incorrect candidate too.
 3. Select inputs with `bioopt fixture list`. Fetch into the frozen spec directory or verify a local copy. Reserve the held-out input for the final comparison. Freeze all driver, fixture and reference files used by the run.
 4. Use the comparator exit status for the optimization gate. A malformed artifact or missing dependency invalidates the check. Consult `references/ideas.yaml` when the measured profile matches a listed bottleneck.
+
+Run `bioopt prove edge-suite` to exercise the rare-call, population-frequency, minority-cluster, local spatial and perturbation-response tracking cases. Materialize them with `bioopt fixture edge-suite --dir DIR`, freeze the relevant drivers, and run `bioopt gate edge-suite DIR OUTPUTS --case NAME` against the candidate's measured outputs. See `references/edge-suite.md` for the candidate file layouts.

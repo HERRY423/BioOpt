@@ -28,16 +28,15 @@ own except to repair one post.
   to the tables or the prose and is rendered again. Prose writes a
   `{{token}}` where it needs a number a table gives; the optimization PR's
   renderer refuses the number typed.
-- **Nothing about how it was written.** No renderer adds a line naming the
-  tool, the model or the lab; the document writer adds none either.
+- **Visible provenance.** Each renderer appends the BioOpt AI-assistance footer.
+  The posting check verifies the footer before delivery.
 
 ## What no document says
 
 `lint_text.py` refuses these in every title, body, commit message and comment
 a branch adds, and so does every renderer:
 
-- the tool or the lab: no document names auto-optimize or the laboratory that
-  made it;
+- institutional credits and model-specific promotional wording belong in project documentation;
 - the search's own words: winner, winning or kept iteration, baseline, gate,
   round N, "the search", "the base" for the original branch, and iteration
   labels such as A12. Say what the change does, name the target branch
@@ -53,3 +52,5 @@ it exists, and `ship.py post` renders each document again just before posting
 it. A preview accepts a stand-in; a post refuses one. A document that was not
 chosen (`after.ship_documents`) is never named: a renderer leaves out the
 sentence that would name it and refuses a stand-in for it.
+
+The PR and issue renderers include an expanded disclosure by default. Pass `--compact-disclosure` to the renderer for a one-line provenance footer. Issue filing checks the rendered form against the same inputs. The portable runner can separately export a quantitative decision summary with `review-log`.

@@ -11,6 +11,11 @@ from bioopt.cli import main as bioopt
 
 def main(action, fixture):
     with TemporaryDirectory() as directory:
+        if action == "population":
+            name = "chr22-population-frequencies.tsv"
+            source = Path(fixture) / "reference" / name
+            subprocess.run([sys.executable, "-B", "table_writer.py", str(source), str(Path(directory) / name)], check=True)
+            return bioopt(["gate", "edge-suite", fixture, directory, "--case", "population"])
         output = Path(directory) / "result.tsv"
         subprocess.run([sys.executable, "-B", "table_writer.py", fixture, str(output)], check=True)
         if action == "gate":

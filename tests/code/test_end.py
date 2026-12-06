@@ -30,6 +30,9 @@ import autoopt
 import stages
 import test_runner as tr
 
+sys.path.insert(0, os.path.join(SCRIPTS, "dashboard"))
+from scan import RunScanner
+
 AUTOOPT = tr.AUTOOPT
 RUNNER = tr.RUNNER
 MONITOR = os.path.join(SCRIPTS, 'dashboard', 'autoopt_monitor.py')
@@ -122,6 +125,18 @@ def main():
 	base = tempfile.mkdtemp()
 	calls = []
 
+	with tempfile.TemporaryDirectory(dir=base) as receipts:
+		scanner = argparse.Namespace(root=receipts)
+		ending = {'winner': {'id': 2}, 'paired': {'winner': 2, 'paired': {
+			'verdict': 'B better', 'planned_looks': 17, 'p': 0.001, 'alpha': 0.0025}}}
+		autoopt.write_json(os.path.join(receipts, 'ended.json'), ending)
+		suite.check('dashboard shows the selected adjusted comparison',
+			'adjusted p = 0.001' in RunScanner.ended(scanner)['paired'])
+		autoopt.write_json(os.path.join(receipts, 'final.json'), {'winner': 2, 'summary': 'old timing'})
+		autoopt.write_json(os.path.join(receipts, 'ended.json'), dict(ending, winner={'id': 3}, paired=None))
+		suite.check('promotion cannot inherit an earlier dashboard confirmation',
+			RunScanner.ended(scanner)['paired'] is None)
+
 	def stub(root, *flags):
 		calls.append((root, flags))
 		return 0, ''
@@ -205,6 +220,10 @@ def main():
 			summary and 'from A1' in summary, summary)
 		suite.check('and says where the numbers were measured', 'measured '
 			'inside the search' in summary)
+		design = ended['statistical_design']
+		suite.check('the family-risk illustration counts exploratory candidates',
+			design['exploratory_trials'] == 4 and abs(design['hypothetical_independent_uncorrected_fwer']
+			- (1 - .995 ** 4)) < 1e-10 and 'independent unadjusted test' in summary)
 		suite.check('ended.md is printed whole', summary.strip() in out)
 
 		# The clean-up: what goes, what stays.

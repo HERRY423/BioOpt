@@ -18,6 +18,7 @@ from .data import (atomic_bytes, fold_bytes, fold_rows, identities, json_bytes, 
                    read_table, sha256, split_manifest)
 from .metrics import UndefinedScore, cluster_interval, quality
 from .report import markdown
+from .response import StudyResponse
 
 
 def runtime(device):
@@ -33,6 +34,13 @@ def restore(spec, selected, weights):
                       selected.get("layer_norm", False))
     model.load_state_dict({k: torch.from_numpy(weights[k]) for k in model.state_dict()}, strict=True)
     return model.eval()
+
+
+def response_check(rows, x, y, spec, stats, groups):
+    if spec["task"] != "perturbation":
+        return None
+    simple = baselines.predictions(stats, x.cpu().numpy(), y) if "baseline_min_gain" in spec else None
+    return StudyResponse(rows, y, spec, simple, groups).assess
 
 
 def search(split, config, output):
@@ -54,8 +62,9 @@ def search(split, config, output):
         val_groups = groups if spec["unit"] == "group" else None
         # Validate both learning and selection targets before starting the grid.
         train_groups = [r[manifest["group"]] for r in train] if spec["unit"] == "group" else None
-        quality(metric, train_y, train_y, train_groups)
-        quality(metric, val_y, val_y, val_groups)
+        perturbation = spec["task"] == "perturbation"
+        quality(metric, train_y, train_y, train_groups, allow_constant_targets=perturbation)
+        quality(metric, val_y, val_y, val_groups, allow_constant_targets=perturbation)
         baseline_check = None
         if "baseline_min_gain" in spec:
             stats.update(baselines.fit(train_x.numpy(), train_y, train_groups))
@@ -63,6 +72,7 @@ def search(split, config, output):
             def baseline_check(predictions):
                 return baselines.check(stats, validation_features, val_y, predictions, val_groups,
                                        spec["task"], spec["baseline_min_gain"])
+        response = response_check(val, val_x, val_y, spec, stats, val_groups)
         train_y = torch.from_numpy(train_y.astype(np.float32)).to(training_device)
         train_x, val_x = train_x.to(training_device), val_x.to(training_device)
 
@@ -71,7 +81,8 @@ def search(split, config, output):
             runs = []
             with TemporaryDirectory(dir=staged) as scratch:
                 for seed in spec["seeds"]:
-                    record, checkpoint = net.fit(candidate, seed, spec, metric, train_x, train_y, val_x, val_y, val_groups)
+                    record, checkpoint = net.fit(candidate, seed, spec, metric, train_x, train_y, val_x, val_y, val_groups,
+                                                 **({"response_check": response, "baseline_check": baseline_check} if response else {}))
                     runs.append(record)
                     if checkpoint is not None:
                         np.savez(Path(scratch) / f"{seed}.npz", **checkpoint)
@@ -100,7 +111,8 @@ def search(split, config, output):
             raise ValueError("no candidate met the validation criteria across seeds and configured baselines")
         model = restore(spec, selected, weights).to(device)
         val_x = val_x.to(device)
-        profiles, policy, reference = net.benchmark(model, val_x, val_y, val_groups, metric, spec["inference"], baseline_check)
+        profiles, policy, reference = net.benchmark(model, val_x, val_y, val_groups, metric, spec["inference"], baseline_check,
+                                                    **({"response_check": response} if response else {}))
         chosen = net.predict(model, val_x, policy)
         np.savez(staged / "weights.npz", **weights, **stats)
         axes = {"outputs": spec["target"]} if isinstance(spec["target"], list) else {}
@@ -111,10 +123,13 @@ def search(split, config, output):
                  "config_sha256": sha256(config_bytes), "spec": spec, "metric": metric, "trials": trials,
                  "selected": selected, "profiles": profiles, "policy": policy, "runtime": runtime(device), "training_runtime": runtime(training_device),
                  "weights_sha256": sha256((staged / "weights.npz").read_bytes())}
+        if response:
+            study["selection_metric"] = "condition_mean_delta_pearson"
+            study["validation_response"] = response(chosen)
         data = json_bytes(study)
         (staged / "study.json").write_bytes(data)
         (staged / "study.sha256").write_bytes((sha256(data) + "\n").encode())
-    return {"study": str(output.resolve()), "metric": metric, "unit": spec["unit"],
+    return {"study": str(output.resolve()), "metric": metric, "selection_metric": study.get("selection_metric", metric), "unit": spec["unit"],
             "selected": selected, "policy": policy, "profiles": profiles}
 
 
@@ -152,36 +167,56 @@ def test_inputs(study, manifest, data, device, stats):
     y = net.labels(rows, spec)
     _, groups = identities(rows, manifest["id"], manifest["group"])
     units = groups if spec["unit"] == "group" else None
-    quality(metric, y, y, units)
-    return x, y, groups, stats
+    quality(metric, y, y, units, allow_constant_targets=spec["task"] == "perturbation")
+    return x, y, groups, stats, rows
 
 
 def evaluate(study, device, model, inputs):
     spec, metric = study["spec"], study["metric"]
-    x, y, groups, stats = inputs
+    x, y, groups, stats, rows = inputs
     units = groups if spec["unit"] == "group" else None
+    response = response_check(rows, x, y, spec, stats, units)
     reference_policy = net.policies(spec["inference"])[0]
     reference = net.predict(model, x, reference_policy)
     selected = reference if study["policy"] == reference_policy else net.predict(model, x, study["policy"])
     check = {"passed": False, "mode": metric if "max_drop" in spec["inference"] else "exact"}
     before = scores = None
     try:
-        before = quality(metric, y, reference, units, "logits")
-        scores = quality(metric, y, selected, units, "logits")
-        check = net.prediction_gate(reference, selected, y, units, metric, spec["inference"])
+        before = quality(metric, y, reference, units, "logits", allow_constant_targets=response is not None)
+        scores = quality(metric, y, selected, units, "logits", allow_constant_targets=response is not None)
+        check = net.prediction_gate(reference, selected, y, units, metric, spec["inference"], allow_constant_targets=response is not None)
     except UndefinedScore as exc:
         check["reason"] = str(exc)
+    def mean_defined(values):
+        defined = [v for v in values or [] if v is not None]
+        return float(np.mean(defined)) if defined else None
     result = {"status": "pass" if check["passed"] else "different", "gate": check,
-              "score": float(np.mean(scores)) if scores is not None else None,
-              "reference_score": float(np.mean(before)) if before is not None else None,
+              "score": mean_defined(scores), "reference_score": mean_defined(before),
               "metric": metric, "unit": spec["unit"], "samples": len(y), "groups": len(set(groups)),
               "policy": study["policy"], "runtime": runtime(device)}
     if "baseline_min_gain" in spec:
-        comparison = baselines.check(stats, x.cpu().numpy(), y, selected, units, spec["task"], spec["baseline_min_gain"])
+        features = x.cpu().numpy()
+        comparison = baselines.check(stats, features, y, selected, units, spec["task"], spec["baseline_min_gain"])
         result["simple_baselines"] = comparison
-        if not comparison["passed"]:
+        baseline_passed = comparison["passed"]
+        if response is not None:
+            reference_comparison = comparison if selected is reference else baselines.check(
+                stats, features, y, reference, units, spec["task"], spec["baseline_min_gain"])
+            result["reference_simple_baselines"] = reference_comparison
+            baseline_passed = baseline_passed and reference_comparison["passed"]
+        if not baseline_passed:
             result["status"] = "different"
             check.update(passed=False, reason="did not beat both frozen simple baselines on every output")
+    if response is not None:
+        result["response"] = {"reference": response(reference), "selected": response(selected)}
+        failures = {side: [name for name, row in assessment["conditions"].items() if not row["passed"]]
+                    for side, assessment in result["response"].items()}
+        if any(failures.values()):
+            previous = check.get("reason", "") if not check["passed"] else ""
+            detail = ", ".join(f"{side} ({', '.join(names)})" for side, names in failures.items() if names)
+            result["status"] = "different"
+            check.update(passed=False, response_failed=True, response_failures=failures,
+                         reason=(previous + ". " if previous else "") + "Matched-control response failed for " + detail)
     if y.ndim == 2:
         result.update(outputs=spec["target"], scores=scores, reference_scores=before)
     if spec["task"] == "binary":

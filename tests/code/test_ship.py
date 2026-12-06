@@ -548,15 +548,15 @@ def pull_request(suite, base, work, search):
 		'programmable genomics', 'baseline', 'winner', 'iteration')), body)
 	suite.check('the chosen bug report is named by its stand-in until it is '
 		'filed', '#<bug issue>' in body and '#<tests PR>' not in body, body)
-	suite.check('and says nothing about how it was written', 'Claude' not in
-		body and 'Generated with' not in body, body[-200:])
+	suite.check('the optimization PR discloses its AI-assisted provenance',
+		body.rstrip().endswith('BioOpt generated this record for an AI-assisted optimization workflow.'), body)
 	prose = os.path.join(directory, 'prose.md')
 	kept = read(prose)
 	write(prose, kept.replace('=== behaviour\n', '=== behaviour\nGenerated with '
 		'[Claude Code](https://claude.com/claude-code). ', 1))
 	code, out = run([BODY, directory, '--out', os.path.join(directory,
 		'body.md')], expect=(1,))
-	suite.check('a notice of how it was written, put in the prose, is refused',
+	suite.check('a duplicate model-specific notice in the prose is refused',
 		'notice' in out and read(os.path.join(directory, 'body.md')) == body,
 		out)
 	write(prose, kept)

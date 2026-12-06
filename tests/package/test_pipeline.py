@@ -376,3 +376,40 @@ def test_pinned_engine_version_is_reused_between_strata(monkeypatch):
         assert len(calls) == 2
     finally:
         vb.image_banner.cache_clear()
+
+
+def test_frozen_class_support_and_engine_disagreement(tmp_path, monkeypatch):
+    args = make_lock_args(tmp_path)
+    args.require_class = ["difficult=INDEL"]
+    args.max_engine_delta = .02
+    args.small_min_precision = args.small_min_recall = .8
+    locked = truth.lock(args)
+    good = {"truth_tp": 100, "fn": 0, "query_tp": 100, "fp": 0, "precision": 1., "recall": 1.}
+    def engine(a, b, ref, mask, **opts):
+        if opts["engine"] == "truvari":
+            return {"status": "pass", "classes": {"SV": good}}
+        classes = {"SNP": good, "INDEL": good}
+        scoped = dict(classes)
+        if opts["hap_engine"] == "xcmp":
+            scoped.pop("INDEL")
+            scoped["SNP"] = {**good, "truth_tp": 90, "fn": 10, "recall": .9}
+        return {"status": "pass", "classes": classes, "strata": {
+            name: {"status": "pass", "classes": scoped} for name in opts["strata"]}}
+    monkeypatch.setattr(truth, "benchmark", engine)
+    result = truth.evaluate(args.out, args.small_truth, args.sv_truth, tmp_path / "eval", locked["manifest_sha256"])
+    cross = result["evaluations"]["small"]["engine_agreement"]
+    assert result["status"] == cross["status"] == "different"
+    assert cross["absolute_differences"]["difficult"]["SNP"]["recall"] == pytest.approx(.1)
+    assert cross["xcmp"]["strata"]["difficult"]["missing_required_classes"] == ["INDEL"]
+
+
+def test_plan_and_limit_before_invoking_workflow(tmp_path, monkeypatch):
+    from bioopt_pipeline import tune
+    def forbidden(*args, **kwargs):
+        pytest.fail("budget check launched a workflow or looked up the engine")
+    monkeypatch.setattr(tune.shutil, "which", forbidden)
+    args = parser().parse_args(["tune", "--engine", "nextflow", "--input", str(tmp_path), "--rounds", "3", "--plan-only"])
+    assert tune.tune(args)["planned_workflow_runs"] == 7
+    args.plan_only, args.max_workflow_runs = False, 6
+    with pytest.raises(ValueError, match="planned 7"):
+        tune.tune(args)

@@ -1,4 +1,14 @@
 {
+  "chr22-population-frequencies": {
+    "filename": "chr22-population-frequencies.tsv",
+    "split": "holdout",
+    "origin": "12 chromosome 22 SNPs from the 1000 Genomes example in Bioconductor VariantAnnotation. Published aggregate AFR, AMR, ASN and EUR frequencies only.",
+    "registry": "https://github.com/Bioconductor/VariantAnnotation/blob/944776cce3bcc4323cfe51e0008e5fc1e32a7909/inst/extdata/chr22.vcf.gz",
+    "source_sha256": "5f64f819420f4bc1d99896b9a16f4c7ce57312030d6f1ae4e53bc9366ab3e749",
+    "selection": "In source order, take the first three biallelic SNPs for each unique highest-frequency group with all four frequencies present and a max-minus-min difference of at least 0.10. Preserve original frequency strings.",
+    "bundled": true,
+    "sha256": "693f513d1ddff8831fef1469aaeb1d39b73ef0ba3ecfe3dbfa703c29b4e6eb26"
+  },
   "de-search": {
     "filename": "de-search.tsv",
     "split": "search",

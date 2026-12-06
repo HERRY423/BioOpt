@@ -747,7 +747,7 @@ def typed_numbers(ctx):
 					' '.join(part for part in key if part), core))
 
 
-def render(ctx):
+def render(ctx, compact=False):
 	ctx.tokens = {'target': ctx.target(), 'commits': str(len(ctx.changes)),
 		'files': str(len(ctx.files))}
 	row = objective_row(ctx)
@@ -761,6 +761,15 @@ def render(ctx):
 		scope(ctx), '\n'.join(performance(ctx)), '\n'.join(changes(ctx)),
 		'\n'.join(behaviour(ctx)), '\n'.join(tests(ctx)), '\n'.join(checked(
 		ctx))]
+	timing = (ctx.paired or {}).get('paired') or {}
+	if timing.get('planned_looks'):
+		parts.append('Paired timing used {} planned looks with a Bonferroni-adjusted p-value '
+			'and an allocated significance threshold of {}. The result applies to the measured workload and machine.'
+			.format(timing['planned_looks'], timing['alpha']))
+	else:
+		parts.append('Treat these timing estimates as exploratory measurements of this workload and machine.')
+	parts.append(attribution.footer('The selected change was evaluated against {} recorded quantitative check{}.'
+		.format(len(ctx.gates), attribution.plural(len(ctx.gates))), compact))
 	typed_numbers(ctx)
 	text = '\n\n'.join(part for part in parts if part) + '\n'
 	problems = Problems()
@@ -849,6 +858,7 @@ def template(ctx):
 def main(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__,
 		formatter_class=argparse.RawDescriptionHelpFormatter)
+	parser.add_argument('--compact-disclosure', action='store_true', help='use a one-line provenance footer')
 	parser.add_argument('directory')
 	parser.add_argument('--title', help='the PR\'s title: an imperative, a '
 		'capital letter, no closing period, at most 72 characters')
@@ -882,7 +892,7 @@ def main(argv=None):
 		return 0
 
 	ctx = Context(directory)
-	text = render(ctx) if not ctx.problems or ctx.branch else ''
+	text = render(ctx, args.compact_disclosure) if not ctx.problems or ctx.branch else ''
 	unused = [' '.join(part for part in key if part) for key in ctx.prose if
 		key not in ctx.used]
 

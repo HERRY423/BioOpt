@@ -25,3 +25,15 @@ GIAB HG002 v5.0q provides benchmark VCFs and regions based on the T2T-HG002 Q100
 The `custom` preset accepts other single-sample releases and small synthetic tests. The query header ID must match the frozen sample. For a documented truth VCF header alias, set `--small-truth-sample` or `--sv-truth-sample` when locking. The truth evaluation requires the two pinned images locally. Docker runs them with networking disabled. The immutable digest identifies the hap.py build because this image's version banner contains no numeric version.
 
 Each requested stratum is intersected independently with each class's confident regions. Small variants use hap.py with vcfeval and native stratification after matching complete callsets. The confident mask itself is also a native subset, which limits both truth and query counts. The Q100 preset uses male sex-chromosome preprocessing. The SNP and INDEL gates use separate truth and query TP denominators for representation changes. SVs use Truvari 5.3.0 `bench --passonly --pick single --includebed` with the pinned engine's size and matching defaults. A matched SV with an incorrect genotype contributes one FN and one FP. A requested scope with no scored variants cannot pass. The lock binds precision and recall thresholds per variant class. A missing or malformed input is an error. The workflow measures variant calling accuracy only when the candidate callsets come from independent calls on HG002 with the corresponding reference. [hap.py](https://github.com/Illumina/hap.py) · [Truvari](https://github.com/ACEnglish/truvari)
+
+
+## Check the environment and evidence before a production run
+
+```console
+bioopt pipeline doctor --engine snakemake --truth
+bioopt pipeline tune --engine snakemake --input inputs --rounds 3 --trial 4,4096 --plan-only
+```
+
+The environment check looks for the selected engine, BioOpt, pysam and, with `--truth`, a local Docker daemon with both digest-pinned images. Image checks use local inspection. The plan counts calibration plus every baseline and candidate round. Use `--max-workflow-runs N` to reject an unaffordable plan before the first launch. Resource and Pareto measurements apply to the current workload and host.
+
+A truth lock accepts repeatable `--require-class SCOPE=CLASS` with `overall` or a named stratum and `SNP`, `INDEL` or `SV`. Each required class needs truth and query support. For example, add `--stratum difficult=low-complexity.bed --require-class difficult=INDEL --max-engine-delta 0.01` at lock time. The last option runs both vcfeval and xcmp in the pinned hap.py image. Both must meet the locked thresholds and agree within the specified absolute precision and recall difference per class in every scope. Disagreement or missing class support blocks acceptance and remains visible in `evaluation.json`. The extra run adds compute cost. Review the reference, cohort and genomic regions covered before interpreting the result.

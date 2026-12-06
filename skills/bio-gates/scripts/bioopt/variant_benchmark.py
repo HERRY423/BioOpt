@@ -124,7 +124,7 @@ def score_classes(classes, precision, recall):
 
 
 def benchmark(truth, query, reference, regions, engine, version, min_precision, min_recall,
-              container=None, executable=None, *, strata=None, gender=None, query_sample=None):
+              container=None, executable=None, *, strata=None, gender=None, query_sample=None, hap_engine="vcfeval"):
     if not all(math.isfinite(x) and 0 <= x <= 1 for x in (min_precision, min_recall)):
         raise ValueError("precision and recall thresholds must be between 0 and 1")
     if not container and (not version or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version)):
@@ -137,6 +137,8 @@ def benchmark(truth, query, reference, regions, engine, version, min_precision, 
         raise ValueError("truth and candidate sample identifiers differ")
     if strata is not None and engine != "hap.py":
         raise ValueError("native stratification is available for hap.py")
+    if hap_engine not in ("xcmp", "vcfeval") or engine != "hap.py" and hap_engine != "vcfeval":
+        raise ValueError("invalid hap.py comparison engine")
     if gender not in (None, "male", "female"):
         raise ValueError("invalid sex chromosome setting")
     scopes = {}
@@ -168,7 +170,7 @@ def benchmark(truth, query, reference, regions, engine, version, min_precision, 
                     mapped = "/bioopt/out/" + local.name if container else str(local)
                     options += ["--stratification-region", f"{name}:{mapped}"]
             run_tool([*cmd, truth_arg, query_arg, "-r", fasta_arg, "-f", bed_arg,
-                      "--engine", "vcfeval", "--threads", "1", *options, "-o", output])
+                      "--engine", hap_engine, "--threads", "1", *options, "-o", output])
             by_type = {}
             reported_classes = set()
             with Path(str(prefix) + ".summary.csv").open(newline="", encoding="utf-8-sig") as f:
@@ -200,6 +202,7 @@ def benchmark(truth, query, reference, regions, engine, version, min_precision, 
         raise NoEvaluableVariants("no evaluable PASS variants within the confident regions")
     passed = overall["status"] == "pass" and all(x["status"] == "pass" for x in scopes.values())
     return {"status": "pass" if passed else "different", "engine": engine, "version": actual, "container": container,
+            **({"comparison_engine": hap_engine} if engine == "hap.py" else {}),
             "sample": sample, "filter": "PASS", "reference": str(reference), "regions": str(regions),
             "min_precision": min_precision, "min_recall": min_recall, "classes": overall["classes"],
             **({"strata": scopes} if strata is not None else {})}

@@ -145,9 +145,12 @@ def rendering(suite, base):
 		'without the options and local-check sections', sections,
 		['## Tests and line coverage by part', '## Running it',
 		'## How expected values are derived', '## What it covers',
-		'## Line coverage', '## What the suite does not cover'])
-	suite.check('the body says nothing about how it was written', 'Claude'
-		not in expected and 'Generated with' not in expected, expected[-300:])
+		'## Line coverage', '## What the suite does not cover', attribution.EVIDENCE_HEADING])
+	code, compact, err = run(BODY, DATA, '--compact-disclosure')
+	suite.check('the compact tests PR retains its disclosure footer', code == 0
+		and attribution.EVIDENCE_HEADING not in compact and compact.rstrip().endswith(attribution.DISCLOSURE), err)
+	suite.check('the body discloses the AI-assisted workflow and requires the footer', expected.rstrip().endswith(attribution.DISCLOSURE)
+		and bool(attribution.problems('tests', 'Add tests', expected.replace(attribution.DISCLOSURE, '').replace('#<bug issue>', '#7'))), expected[-300:])
 	running = expected.split('## Running it\n', 1)[1].split('\n## ', 1)[0]
 	suite.check('checked is the last paragraph of *Running it*, unwrapped',
 		running.strip().split('\n\n')[-1] == 'The suite passed in each '

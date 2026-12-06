@@ -34,9 +34,9 @@ def sequence(obj, name):
 
 def settings(spec, manifest):
     options(spec, ("task", "features", "target", "unit", "seeds", "epochs", "patience", "threads",
-                   "candidates", "inference", "bootstrap_repeats", "training_device", "baseline_min_gain"), "study")
-    if spec.get("task") not in ("binary", "regression"):
-        raise ValueError("task must be binary or regression")
+                   "candidates", "inference", "bootstrap_repeats", "training_device", "baseline_min_gain", "response"), "study")
+    if spec.get("task") not in ("binary", "regression", "perturbation"):
+        raise ValueError("task must be binary, regression or perturbation")
     features = sequence(spec.get("features"), "features")
     target = spec.get("target")
     targets = target if isinstance(target, list) else [target]
@@ -46,6 +46,11 @@ def settings(spec, manifest):
             or not all(isinstance(f, str) and f for f in features) or len(set(features)) != len(features)
             or set(features).intersection(identifiers | set(targets))):
         raise ValueError("declare distinct feature names, separate from the target, sample ID and group")
+    if spec["task"] == "perturbation":
+        from .response import validate_study
+        validate_study(spec, identifiers, manifest["id"])
+    elif "response" in spec:
+        raise ValueError("matched-control response settings require task=perturbation")
     if spec.setdefault("unit", "sample") not in ("sample", "group"):
         raise ValueError("unit must be sample or group")
     seeds = sequence(spec.setdefault("seeds", [11, 23, 37]), "seeds")
@@ -184,7 +189,7 @@ def predict(model, x, policy):
     return forward(model, x, policy["batch_size"], policy["precision"]).cpu().numpy()
 
 
-def fit(candidate, seed, spec, metric, train_x, train_y, val_x, val_y, groups):
+def fit(candidate, seed, spec, metric, train_x, train_y, val_x, val_y, groups, response_check=None, baseline_check=None):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -211,14 +216,21 @@ def fit(candidate, seed, spec, metric, train_x, train_y, val_x, val_y, groups):
             return {"seed": seed, "best_epoch": 0, "validation_score": None, "history": history,
                     "reason": f"nonfinite validation predictions at epoch {epoch}"}, None
         try:
-            score = float(np.mean(quality(metric, val_y, output, groups, "logits")))
+            scores = quality(metric, val_y, output, groups, "logits", allow_constant_targets=response_check is not None)
+            if response_check is not None:
+                response = response_check(output)
+                score = response["mean_delta_pearson"] if response["passed"] else None
+                if score is not None and baseline_check is not None and not baseline_check(output)["passed"]:
+                    score = None
+            else:
+                score = float(np.mean(scores))
         except UndefinedScore:
             score = None
         history.append(score)
         if score is not None and (best_score is None or score > best_score):
             best_score, best_epoch = score, epoch
             weights = {k: v.detach().cpu().numpy().copy() for k, v in model.state_dict().items()}
-        if epoch - best_epoch >= spec["patience"]:
+        if (best_epoch or response_check is None) and epoch - best_epoch >= spec["patience"]:
             break
     return {"seed": seed, "best_epoch": best_epoch, "validation_score": best_score, "history": history}, weights
 
@@ -229,13 +241,14 @@ def policies(config):
             for precision in dict.fromkeys(["fp32", *config["precisions"]])]
 
 
-def prediction_gate(ref, actual, y, groups, metric, config):
+def prediction_gate(ref, actual, y, groups, metric, config, *, allow_constant_targets=False):
     if "max_drop" in config:
-        return gate(ref, actual, metric, config["max_drop"], y, groups, limits=config.get("quality_limits"))
+        return gate(ref, actual, metric, config["max_drop"], y, groups, limits=config.get("quality_limits"),
+                    allow_constant_targets=allow_constant_targets)
     return gate(ref, actual)
 
 
-def benchmark(model, x, y, groups, metric, config, baseline_check=None):
+def benchmark(model, x, y, groups, metric, config, baseline_check=None, response_check=None):
     candidates = policies(config)
     reference = predict(model, x, candidates[0])
     profiles, runnable = [], []
@@ -246,10 +259,14 @@ def benchmark(model, x, y, groups, metric, config, baseline_check=None):
             if policy["precision"] == "bf16" and x.is_cuda and not torch.cuda.is_bf16_supported():
                 raise ValueError("this CUDA device does not support BF16")
             output = predict(model, x, policy)
-            profile["gate"] = prediction_gate(reference, output, y, groups, metric, config)
+            profile["gate"] = prediction_gate(reference, output, y, groups, metric, config,
+                                              allow_constant_targets=response_check is not None)
             if baseline_check is not None:
                 profile["simple_baselines"] = baseline_check(output)
                 profile["gate"]["passed"] &= profile["simple_baselines"]["passed"]
+            if response_check is not None:
+                profile["response"] = response_check(output)
+                profile["gate"]["passed"] &= profile["response"]["passed"]
             for _ in range(config["warmup"]):
                 forward(model, x, policy["batch_size"], policy["precision"])
         except (ValueError, RuntimeError) as exc:

@@ -126,11 +126,30 @@ def publish(path, result):
     temp.replace(path)
 
 
+def doctor(args):
+    import importlib.util
+    from .truth import ENGINES
+
+    checks = {name: bool(shutil.which(name)) for name in (args.engine, "bioopt")}
+    checks["pysam"] = importlib.util.find_spec("pysam") is not None
+    if args.truth:
+        docker = shutil.which("docker")
+        checks["docker"] = bool(docker)
+        for engine in ENGINES.values():
+            image = engine["container"]
+            try:
+                checks[image] = bool(docker) and subprocess.run(
+                    [docker, "image", "inspect", image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=15).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                checks[image] = False
+    return {"status": "pass" if all(checks.values()) else "error", "local_prerequisites": checks}
+
+
 def tune(args):
     from .truth import evaluate, open_lock
 
     args.input = args.input.resolve()
-    args.out = args.out.absolute()
     if (args.bundle is None) != (args.companion_query is None):
         raise ValueError("a truth bundle and the other variant class's gathered query are required together")
     if not args.bundle and args.manifest_sha256:
@@ -140,6 +159,16 @@ def tune(args):
     base = trial_settings(args.baseline)
     candidates = list(dict.fromkeys(trial_settings(t) for t in (args.trial or ["4,4096"])))
     cases = [("baseline", base)] + [(f"trial-{i + 1}", t) for i, t in enumerate(candidates)]
+    planned = 1 + args.rounds * len(cases)
+    if args.max_workflow_runs is not None and planned > args.max_workflow_runs:
+        raise ValueError(f"planned {planned} workflow launches exceed --max-workflow-runs {args.max_workflow_runs}")
+
+    if args.plan_only:
+        return {"planned_workflow_runs": planned, "calibration_runs": 1, "rounds": args.rounds,
+                "settings_per_round": len(cases), "engine": args.engine, "truth_evaluation": bool(args.bundle)}
+    if args.out is None:
+        raise ValueError("--out is required to execute a workflow trial")
+    args.out = args.out.absolute()
     binary = shutil.which(args.engine)
     if not binary or not shutil.which("bioopt"):
         raise ValueError(f"install {args.engine} and bioopt on PATH")
@@ -176,6 +205,8 @@ def tune(args):
         "version": version[0],
         "inputs": inputs,
         "rounds": args.rounds,
+        "planned_workflow_runs": planned,
+        "evidence": "exploratory resource and timing measurements on the configured inputs and host",
         "workflow_sha256": {s: checksum(templates / s) for s in scripts},
         "resources": {"cores": args.cores, "memory_mib": args.memory_mib, "headroom": args.headroom},
         "settings": {name: {"shards": t[0], "gap": t[1]} for name, t in cases},
@@ -275,6 +306,6 @@ def tune(args):
     publish(receipt, report)
     return {
         key: report[key]
-        for key in ("status", "detail", "medians", "pareto_axes", "pareto", "excluded")
+        for key in ("status", "detail", "evidence", "planned_workflow_runs", "medians", "pareto_axes", "pareto", "excluded")
         if key in report
     }

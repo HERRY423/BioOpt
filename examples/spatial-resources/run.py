@@ -54,7 +54,8 @@ def main():
     write_data(spec, args.rows)
     seeds = [11, 23, 37, 41, 53, 67, 79, 83]
     rules = {"ari": {"min": 1}, "nmi": {"min": 1}, "knn": {"min": 1, "k": 8},
-             "boundary": {"min": 1}, "moran": {"max_delta": 0}}
+             "boundary": {"min": 1}, "moran": {"max_delta": 0}, "hotspot": {"fraction": 0.1, "min": 1},
+             "local_moran": {"max_delta": 0}}
     (spec / "gate.json").write_text(json.dumps({"graph": "graph.npz", "seeds": seeds, "metrics": rules}))
     shutil.copyfile(HERE / "verify.py", spec / "verify.py")
     subprocess.run([sys.executable, "-B", str(HERE / "workload.py"), str(spec / "cells.parquet"),

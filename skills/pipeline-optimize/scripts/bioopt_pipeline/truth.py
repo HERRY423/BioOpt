@@ -96,6 +96,17 @@ def lock(args):
         )
     entries = digest_lists(args.checksums)
     strata = named_strata(args.stratum)
+    required = {}
+    for item in args.require_class:
+        scope, sep, variant = item.partition("=")
+        if not sep or scope not in {"overall", *strata} or variant not in {"SNP", "INDEL", "SV"}:
+            raise ValueError(f"invalid required variant class or scope: {item}")
+        classes = required.setdefault(scope, [])
+        if variant in classes:
+            raise ValueError(f"duplicate required variant class: {item}")
+        classes.append(variant)
+    if args.max_engine_delta is not None and not 0 <= args.max_engine_delta <= 1:
+        raise ValueError("--max-engine-delta must be between zero and one")
     ref = args.reference
     fai = Path(str(ref) + ".fai")
     order = reference_order(fai)
@@ -130,6 +141,8 @@ def lock(args):
         if q100
         else {"benchmark": "user supplied"},
         "thresholds": {},
+        "required_classes": required,
+        "max_engine_delta": args.max_engine_delta,
         "truth_samples": {},
         "regions": {},
         "strata": list(strata),
@@ -238,6 +251,37 @@ def scoped_benchmark(truth, query, ref, mask, **options):
         }
 
 
+def require_support(report, required, classes):
+    for scope, subset in (("overall", report), *report["strata"].items()):
+        missing = []
+        for variant in sorted(set(required.get(scope, ())) & classes):
+            counts = subset["classes"].get(variant, {})
+            if not (counts.get("truth_tp", 0) + counts.get("fn", 0) and counts.get("query_tp", 0) + counts.get("fp", 0)):
+                missing.append(variant)
+        if missing:
+            subset.update(status="different", missing_required_classes=missing)
+            report["status"] = "different"
+
+
+def engine_agreement(primary, secondary, limit):
+    checks = {}
+    passed = primary["status"] == secondary["status"] == "pass"
+    for scope in ("overall", *primary["strata"]):
+        a, b = [r if scope == "overall" else r["strata"][scope] for r in (primary, secondary)]
+        checks[scope] = {}
+        passed = passed and a["status"] == b["status"] == "pass"
+        for variant in sorted(a["classes"].keys() | b["classes"].keys()):
+            deltas = None
+            if variant in a["classes"] and variant in b["classes"]:
+                deltas = {key: abs(a["classes"][variant][key] - b["classes"][variant][key])
+                          for key in ("precision", "recall")}
+            checks[scope][variant] = deltas
+            if deltas is None or max(deltas.values()) > limit:
+                passed = False
+    return {"status": "pass" if passed else "different", "max_delta": limit,
+            "absolute_differences": checks, "xcmp": secondary}
+
+
 def evaluate(bundle, small_query, sv_query, out, expected=None):
     query_paths = [small_query, sv_query]
     for p in (small_query, sv_query):
@@ -280,22 +324,29 @@ def evaluate(bundle, small_query, sv_query, out, expected=None):
             if kind == "small":
                 # Internal labels avoid collisions with hap.py's built-in subsets.
                 scope_ids = {f"BIOOPT_S{i}": name for i, name in enumerate(data["strata"])}
-                report = scoped_benchmark(
-                    truth,
-                    query,
-                    ref,
-                    overall,
-                    **options,
-                    strata={key: bundle / scopes[name]["file"] for key, name in scope_ids.items()},
-                    gender="male" if data["preset"] == "q100-grch38" else None,
-                )
-                report["strata"] = {scope_ids[k]: v for k, v in report["strata"].items()}
+                def small_report(engine):
+                    report = scoped_benchmark(
+                        truth, query, ref, overall, **options, hap_engine=engine,
+                        strata={key: bundle / scopes[name]["file"] for key, name in scope_ids.items()},
+                        gender="male" if data["preset"] == "q100-grch38" else None,
+                    )
+                    report["strata"] = {scope_ids[k]: v for k, v in report["strata"].items()}
+                    require_support(report, data.get("required_classes", {}), {"SNP", "INDEL"})
+                    return report
+
+                report = small_report("vcfeval")
+                if data.get("max_engine_delta") is not None:
+                    agreement = engine_agreement(report, small_report("xcmp"), data["max_engine_delta"])
+                    report["engine_agreement"] = agreement
+                    if agreement["status"] != "pass":
+                        report["status"] = "different"
             else:
                 report = scoped_benchmark(truth, query, ref, overall, **options)
                 report["strata"] = {}
                 for name in data["strata"]:
                     part = scoped_benchmark(truth, query, ref, bundle / scopes[name]["file"], **options)
                     report["strata"][name] = {"status": part["status"], "classes": part["classes"]}
+                require_support(report, data.get("required_classes", {}), {"SV"})
             result["evaluations"][kind] = report
             if report["status"] != "pass" or any(s["status"] != "pass" for s in report["strata"].values()):
                 result["status"] = "different"

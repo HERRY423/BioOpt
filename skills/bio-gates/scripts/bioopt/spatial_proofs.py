@@ -51,17 +51,22 @@ def spatial_cases(root):
 def stochastic_proof(root):
     import numpy as np
     from . import stochastic
-    expected, good, bad = [root / name for name in ("reference", "equivalent", "shuffled")]
-    for path in (expected, good, bad):
+    expected, good, bad, reversed_signal = [root / name for name in ("reference", "equivalent", "shuffled", "reversed")]
+    for path in (expected, good, bad, reversed_signal):
         path.mkdir()
+    moved_local = root / "moved-local"
+    moved_local.mkdir()
     ids = np.array([f"cell{i:02}" for i in range(18)])
     labels = np.repeat([0, 1, 2], 6)
     signal = np.arange(18, dtype=float)
+    signal[6] = signal[0]
+    moved = signal.copy()
+    moved[1:6] = signal[1:6][::-1]
     edges = np.column_stack([np.arange(17), np.arange(1, 18)])
     np.savez(root / "graph.npz", ids=ids, edges=edges)
     seeds = list(range(8))
     rules = {"ari": {"min": 0.9}, "nmi": {"min": 0.9}, "knn": {"min": 0.9, "k": 3},
-             "boundary": {"min": 0.9}, "moran": {"max_delta": 0.05}}
+             "boundary": {"min": 0.9}, "moran": {"max_delta": 0.05}, "hotspot": {"fraction": 0.15, "min": 0.8}, "local_moran": {"max_delta": 0.05}}
     spec = root / "config.json"
     spec.write_text(json.dumps({"metrics": rules, "seeds": seeds, "graph": "graph.npz"}), encoding="utf-8")
     for seed in seeds:
@@ -70,11 +75,19 @@ def stochastic_proof(root):
         scramble = rng.permutation(len(ids))
         name = f"seed-{seed}.npz"
         np.savez(expected / name, ids=ids, embedding=xy, labels=labels, signal=signal)
-        np.savez(good / name, ids=ids[::-1], embedding=-xy[::-1], labels=7-labels[::-1], signal=-signal[::-1])
+        np.savez(good / name, ids=ids[::-1], embedding=-xy[::-1], labels=7-labels[::-1], signal=2 * signal[::-1] + 3)
+        np.savez(reversed_signal / name, ids=ids, embedding=xy, labels=labels, signal=-signal)
+        np.savez(moved_local / name, ids=ids, embedding=xy, labels=labels, signal=moved)
         np.savez(bad / name, ids=ids, embedding=xy[scramble], labels=labels[scramble], signal=signal[scramble])
     control = stochastic.compare(expected, good, spec)
     fault = stochastic.compare(expected, bad, spec)
     if control["status"] != "pass" or any(m["passed"] for m in fault["metrics"].values()):
         raise Difference("stochastic positive control or shuffled-output challenge failed")
-    return {"gate": "stochastic", "positive_control": control["metrics"],
+    reversed_metrics = stochastic.compare(expected, reversed_signal, spec)["metrics"]
+    if reversed_metrics["hotspot"]["passed"] or not all(v["passed"] for k, v in reversed_metrics.items() if k != "hotspot"):
+        raise Difference("the localized hotspot challenge failed")
+    local_fault = stochastic.compare(expected, moved_local, spec)["metrics"]
+    if local_fault["local_moran"]["passed"] or not all(v["passed"] for k, v in local_fault.items() if k != "local_moran"):
+        raise Difference("local Moran did not isolate the relocated neighbourhood fault")
+    return {"gate": "stochastic", "local_fault": local_fault, "reversed_signal": reversed_metrics, "positive_control": control["metrics"],
             "detected": fault["metrics"], "seeds": len(seeds)}

@@ -24,6 +24,7 @@ def register(sub):
     ship.add_argument("--base", help="Base branch for a PR draft")
     ship.add_argument("--repository", help="GitHub OWNER/REPO for a draft")
     ship.add_argument("--title", help="Title for a GitHub draft")
+    ship.add_argument("--compact-disclosure", action="store_true", help="Use a one-line provenance footer in a PR or issue draft")
     archive = sub.add_parser("archive", help="Preview or write a finished run's ZIP")
     archive.add_argument("--output", help="Local path for the ZIP")
     archive.add_argument("--include-logs", action="store_true", help="Include raw benchmark and gate logs")
@@ -371,9 +372,16 @@ def draft(args, state, baseline, winner, patch):
         lines = [
             f"Baseline commit: `{baseline['commit']}`",
             "",
-            "The run ended without a paired-confirmed change.",
+            "The run ended without a confirmed deliverable.",
         ]
-    lines.extend(["", "Record the workload, environment and follow-up checks before posting."])
+        if winner:
+            lines.append(f"Exploratory candidate commit: `{winner['commit']}`")
+    from autoopt_control import evidence_scope
+    scope = evidence_scope(state)
+    if getattr(args, "compact_disclosure", False):
+        lines.extend(["", scope[0]])
+    else:
+        lines.extend(["", "## Automated search and verification", "", *scope])
     body = "\n".join(lines) + "\n"
     metadata = {
         "repository": args.repository,
@@ -391,6 +399,7 @@ def archive_payload(run, state, patch, patch_name, include_logs):
     if patch is not None:
         entries[patch_name] = patch
     final_paths = [run / "final" / name for name in ("final-report.md", "dashboard.html")]
+    final_paths.append(run / "confirmation.json")
     evidence_paths = [path for path in final_paths if path.exists() or path.is_symlink()]
     if include_logs:
         evidence_paths.extend((run / "logs").rglob("*.log"))
@@ -419,6 +428,8 @@ def handle(args, run, state):
     baseline, winner = complete_entries(state)
     mode = "archive" if args.action == "archive" else args.mode
     if args.action == "ship":
+        if getattr(args, "compact_disclosure", False) and mode not in {"pr", "issue"}:
+            raise DeliveryError("--compact-disclosure is available for PR and issue drafts.")
         if args.output and mode in {"branch", "copy"}:
             raise DeliveryError("--output is available for patch and GitHub draft delivery.")
         if args.branch and mode not in {"branch", "pr"}:
@@ -429,7 +440,7 @@ def handle(args, run, state):
             raise DeliveryError("--repository and --title are available for GitHub drafts.")
     confirmed = winner is not None and paired_confirmed(state)
     if mode not in {"issue", "archive"} and not confirmed:
-        raise DeliveryError("Delivery requires a winner confirmed by the final paired comparison.")
+        raise DeliveryError("Delivery requires a winner confirmed by the final paired comparison and all required correctness checks.")
     repo = run / "repo"
     include_candidate = mode == "archive" and winner is not None
     patch = committed_patch(repo, baseline, winner) if confirmed or include_candidate else None

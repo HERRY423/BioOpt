@@ -1,6 +1,5 @@
 """The fixed parts of the documents step 5 posts: the title rule, the
-stand-in numbers, and the bug report's fixed sentences. Nothing is added
-that names the tool or says how a document was written.
+stand-in numbers, provenance disclosure and the bug report's fixed sentences.
 
 The optimization PR, the unit-test PR and the bug report are rendered by
 `opt_pr_body.py`, `tests_pr_body.py` and `issue_body.py`, and opened by
@@ -10,6 +9,13 @@ breaks a rule is refused before it leaves the machine.
 
 	python3 attribution.py check --kind optimization|tests|issue --title T --body FILE
 """
+
+DISCLOSURE = 'BioOpt generated this record for an AI-assisted optimization workflow.'
+EVIDENCE_HEADING = '## Automated search and verification'
+
+
+def footer(evidence, compact=False):
+	return DISCLOSURE if compact else '\n\n'.join((EVIDENCE_HEADING, evidence, DISCLOSURE))
 
 TITLE_LIMIT = 72
 
@@ -123,7 +129,8 @@ def problems(kind, title, text):
 	"""Every problem with a `kind` document's title and body."""
 
 	return (['title: ' + p for p in title_problems(title)] + ['body: ' + p
-		for p in opening_problems(kind, text) + placeholder_problems(text)])
+		for p in opening_problems(kind, text) + placeholder_problems(text)
+		+ ([] if text.rstrip().endswith("\n\n" + DISCLOSURE) else ['missing the BioOpt provenance footer'])])
 
 
 def main(argv=None):

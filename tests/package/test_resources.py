@@ -52,6 +52,9 @@ def test_limits_use_worst_repetition_and_paired_baseline_feasibility():
             "resources": {"limits": {"peak_rss_bytes": 100}}}
     rows = [{"seed": i, "baseline": 1, "winner": 2, "observed": {"baseline": {"peak_rss_bytes": 120},
                                                       "winner": {"peak_rss_bytes": 80}}} for i in range(6)]
+    assert not control.assess(rows, spec)["confirmed"]  # Legacy choice between two endpoints.
+    assert not control.assess(rows, {**spec, "confirmation_basis": "objective"})["confirmed"]
+    spec["confirmation_basis"] = "feasibility"
     assert control.assess(rows, spec)["confirmed"]
     rows[-1]["observed"]["winner"]["peak_rss_bytes"] = 101
     assessed = control.assess(rows, spec)
@@ -123,7 +126,7 @@ def test_vram_counts_only_workload_processes_and_rejects_missing_telemetry():
 def test_start_from_measured_nonselected_pareto_parent(tmp_path, monkeypatch, capsys):
     pytest.importorskip("psutil")
     src, config, root = tmp_path/"code.py", tmp_path/"config.json", tmp_path/"run"
-    src.write_text("x=bytearray(4*1024**2)\n")
+    src.write_text("import time\nx=bytearray(4*1024**2)\ntime.sleep(0.15)\n")
     spec = {"benchmark":["{python}","{tree}/code.py"], "gate":["{python}","-c","pass"],
             "metric":"peak_rss_bytes","resources":{"collect":["wall_seconds","peak_rss_bytes"]},
             "files":[],"seeds":[11,23,37]}
@@ -147,14 +150,14 @@ def test_start_from_measured_nonselected_pareto_parent(tmp_path, monkeypatch, ca
     action("init","--file",src,"--config",config)
     action("baseline")
     action("start","--idea","Faster at higher RSS")
-    (root/"A1/code.py").write_text("x=bytearray(52*1024**2)\n")
+    (root/"A1/code.py").write_text("import time\nx=bytearray(52*1024**2)\ntime.sleep(0.15)\n")
     commit(root/"A1")
     action("score")
     result = action("pareto")
     assert result["front"] == ["A0","A1"]
     action("start","--from","A1","--idea","Reduce memory on the alternative branch")
     assert (root/"A2/code.py").read_text() == (root/"A1/code.py").read_text()
-    (root/"A2/code.py").write_text("x=bytearray(20*1024**2)\n")
+    (root/"A2/code.py").write_text("import time\nx=bytearray(20*1024**2)\ntime.sleep(0.15)\n")
     commit(root/"A2")
     scored = action("score")
     assert scored["trials"][-1]["parent"] == "A1" and scored["trials"][-1]["compared_to"] == "A0"

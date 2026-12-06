@@ -83,7 +83,7 @@ placeholders, code fences in commands, or the fixed sentences.
 
 | Field | Required | Holds |
 |---|---|---|
-| `opening` | yes | one complete sentence of the document writer's own, on one line, starting with a capital letter and ending with a period: "These bugs turned up while we wrote a test suite for chromap (#209)." It says what was being done when the bugs turned up, and names no tool or group behind the report. The renderer follows it, in the same paragraph, with the two fixed sentences of `attribution.ISSUE_NOTES`: many of the bugs are likely edge cases, and what the severity levels mean |
+| `opening` | yes | one complete sentence of the document writer's own, on one line, starting with a capital letter and ending with a period: "These bugs turned up while we wrote a test suite for chromap (#209)." It says what was being done when the bugs turned up. The body footer discloses the AI-assisted workflow. The renderer follows it, in the same paragraph, with the two fixed sentences of `attribution.ISSUE_NOTES`: many of the bugs are likely edge cases, and what the severity levels mean |
 | `intro` | yes | the version, the commit (the one `verify --commit` records), the build (compiler, flags) and the platform the bugs were reproduced on; which bugs need a special build or harness; which came from which part of the work |
 | `reading` | no | how to read the report; without it, a default sentence |
 | `setup.context`, `setup` | no | what the shared setup needs and makes; the shell commands every reproduction starts from |

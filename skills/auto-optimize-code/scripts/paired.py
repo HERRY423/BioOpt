@@ -14,22 +14,14 @@ line of stdout, and exits non-zero if its output is wrong; any failure stops
 the comparison. `{src}` is the side's directory and `{side}` its name, `a` or
 `b`.
 
-After `--min-pairs` pairs, and after each pair from then on, an exact
-two-sided sign test on the paired differences is checked; the comparison
-stops as soon as p < `--alpha`, and otherwise runs to `--max-pairs`. With the
-defaults a unanimous result stops at 9 pairs and a close call runs all 24.
+At each planned look, the two-sided exact sign-test p-value is multiplied by
+the number of planned looks (Bonferroni). The adjusted p controls the chance
+of any false rejection over this comparison under independent fair signs.
+The default 8 through 24 pairs give 17 looks. A unanimous result stops at 13.
 
-The two unrecorded runs also price the comparison: `priced` in the log gives
-a pair's seconds and the hours `--min-pairs` and `--max-pairs` take. With
-`--cap-hours`, a comparison whose `--min-pairs` would pass the cap exits 3
-before the first pair. Every later run is killed past `--run-timeout` seconds
-(default: ten times that side's unrecorded run, plus 60), and that exits 4.
-
-Looking after every pair raises the chance of a false difference above the
-per-look alpha. With alpha 0.005 and looks from pair 8 to 24 it is 1.2%
-under no real difference (simulated, 200,000 trials); at alpha 0.01 it would
-be 2.2%. Deciding by eye on 10 wins of 12 pairs has a 3.9% false-positive
-rate.
+Warm-ups price the minimum and maximum pairs. --cap-hours bounds total wall
+time including both warm-ups. Exit 3 means the budget was exhausted or too
+small for the minimum. Exit 4 means an individual run exceeded its timeout.
 """
 
 import os
@@ -88,19 +80,26 @@ def main(argv=None):
 	parser.add_argument('--log', help='append one line per run to this file')
 	parser.add_argument('--regex', help='a pattern whose first group is the '
 		'seconds on the command\'s last line (default: its last number)')
-	parser.add_argument('--cap-hours', type=float, help='exit 3 before the '
-		'first pair when --min-pairs would take longer than this, and kill '
-		'an unrecorded run that passes it')
-	parser.add_argument('--run-timeout', type=float, help='seconds after '
-		'which a recorded run is killed (default: ten times that side\'s '
-		'unrecorded run, plus 60)')
+	parser.add_argument('--cap-hours', type=float, help='total wall-time cap including '
+		'both warm-ups and all recorded runs, exit 3 on exhaustion')
+	parser.add_argument('--run-timeout', type=float, help='per-process limit in seconds, '
+		'including warm-ups when specified. Recorded runs default to ten times '
+		'the warm-up plus 60 seconds')
 	parser.add_argument('--json', action='store_true')
 	args = parser.parse_args(argv)
 
-	if args.max_pairs < 1 or args.max_pairs < args.min_pairs:
+	if args.min_pairs < 1 or args.max_pairs < args.min_pairs:
 		parser.error('--max-pairs ({}) must be at least 1 and at least '
 			'--min-pairs ({})'.format(args.max_pairs, args.min_pairs))
 
+	if not 0 < args.alpha < 1:
+		parser.error('--alpha must be between zero and one')
+	for value in (args.cap_hours, args.run_timeout):
+		if value is not None and (not math.isfinite(value) or value <= 0):
+			parser.error('time limits must be positive and finite')
+
+	looks = args.max_pairs - args.min_pairs + 1
+	deadline = time.monotonic() + args.cap_hours * 3600 if args.cap_hours else None
 	sides = {'a': os.path.abspath(args.a), 'b': os.path.abspath(args.b)}
 
 	for side, directory in sides.items():
@@ -111,11 +110,24 @@ def main(argv=None):
 
 	warm = {}
 
-	for side in ('a', 'b'):                       # fill both caches, not counted
-		start = time.time()
-		run_once(args, side, sides[side], args.cap_hours * 3600 if
-			args.cap_hours else None)
-		warm[side] = time.time() - start
+	def timed_run(side, limit=None):
+		remaining = deadline - time.monotonic() if deadline is not None else None
+		budget_first = remaining is not None and (limit is None or remaining <= limit)
+		if budget_first and remaining <= 0:
+			print('over the cap of {:g} h'.format(args.cap_hours), file=sys.stderr)
+			raise SystemExit(3)
+		try:
+			return run_once(args, side, sides[side], remaining if budget_first else limit)
+		except SystemExit as exc:
+			if exc.code == 4 and budget_first:
+				print('over the cap of {:g} h'.format(args.cap_hours), file=sys.stderr)
+				raise SystemExit(3) from exc
+			raise
+
+	for side in ('a', 'b'):
+		start = time.monotonic()
+		timed_run(side, args.run_timeout)
+		warm[side] = time.monotonic() - start
 
 	pair, least, most = price(warm, args.min_pairs, args.max_pairs)
 	line = ('priced: a pair is about {:.0f} s (a {:.0f} s, b {:.0f} s); {} to '
@@ -126,7 +138,7 @@ def main(argv=None):
 		log.write(line + '\n')
 		log.flush()
 
-	if args.cap_hours and least > args.cap_hours:
+	if deadline is not None and least * 3600 > deadline - time.monotonic():
 		print('over the cap of {:g} h: {}'.format(args.cap_hours, line),
 			file=sys.stderr)
 		return 3
@@ -140,7 +152,7 @@ def main(argv=None):
 		seconds = {}
 
 		for side in order:
-			seconds[side] = run_once(args, side, sides[side], limit[side])
+			seconds[side] = timed_run(side, limit[side])
 
 			if log:
 				log.write('pair {} {} {:.9g}\n'.format(index + 1, side,
@@ -151,7 +163,8 @@ def main(argv=None):
 		better = [d < 0 if args.direction == 'min' else d > 0 for d in diffs]
 		wins = sum(better)
 		ties = sum(d == 0 for d in diffs)
-		p = sign_test(wins, len(diffs) - wins - ties)
+		raw_p = sign_test(wins, len(diffs) - wins - ties)
+		p = min(1.0, looks * raw_p)
 
 		if len(diffs) >= args.min_pairs and p < args.alpha:
 			stopped = 'sign test'
@@ -163,7 +176,7 @@ def main(argv=None):
 	wins = sum(d < 0 if args.direction == 'min' else d > 0 for d in diffs)
 	median = statistics.median(diffs)
 
-	if p < args.alpha:
+	if p < args.alpha and median != 0:
 		verdict = 'B better' if (median < 0) == (args.direction == 'min') \
 			else 'B worse'
 	else:
@@ -171,7 +184,8 @@ def main(argv=None):
 
 	result = {'pairs': len(diffs), 'median_b_minus_a': median,
 		'mean_b_minus_a': statistics.mean(diffs), 'b_better_in': wins,
-		'p': p, 'alpha': args.alpha, 'stopped_by': stopped,
+		'p': p, 'raw_p': raw_p, 'planned_looks': looks,
+		'method': 'Bonferroni over planned looks', 'alpha': args.alpha, 'stopped_by': stopped,
 		'verdict': verdict, 'diffs': diffs}
 
 	if args.json:

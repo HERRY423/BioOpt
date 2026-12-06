@@ -1,11 +1,13 @@
 
 """Configuration, run lifecycle and usage records."""
 from autoopt_files import stream_hash
+import autoopt_equivalence as equivalence
 import csv
 import hashlib
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import statistics
@@ -29,16 +31,20 @@ def arguments(value):
 
 
 def validate(spec, error):
+    if "equivalence" in spec:
+        equivalence.validate(spec, arguments, error)
     observers = spec.setdefault("observe", [])
     if (not isinstance(observers, list)
             or not all(isinstance(name, str) and name.strip() for name in observers)
             or len(set(observers)) != len(observers) or spec["metric"] in observers):
         raise error("observe must contain unique metric names distinct from the objective")
-    checks = spec.setdefault("checks", {})
-    if (not isinstance(checks, dict)
-            or not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) and arguments(argv)
-                       for name, argv in checks.items())):
-        raise error("checks must map simple names to executable argument arrays")
+    for key in ("checks", "heldout_checks"):
+        checks = spec.setdefault(key, {})
+        if (not isinstance(checks, dict)
+                or not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) and arguments(argv)
+                           for name, argv in checks.items())
+                or len({name.casefold() for name in checks}) != len(checks)):
+            raise error(f"{key} must map distinct simple names to executable argument arrays")
     for name in ("profile", "launcher", "heldout", "heldout_gate"):
         if name in spec and not arguments(spec[name]):
             raise error(f"{name} must be a nonempty executable argument array")
@@ -52,7 +58,7 @@ def validate(spec, error):
         if (not isinstance(seeds, list) or not seeds or any(type(v) is not int for v in seeds)
                 or len(set(seeds)) != len(seeds) or set(seeds).intersection(spec["seeds"])):
             raise error("confirmation_seeds must be distinct integers disjoint from search seeds")
-    for name in ("max_hours", "max_stages"):
+    for name in ("max_hours", "max_stages", "max_reported_tokens"):
         if name in spec:
             validate_setting(name, spec[name], error)
     for key in ("gate_each_seed", "monitor_gpu"):
@@ -60,20 +66,30 @@ def validate(spec, error):
             raise error(f"{key} must be a boolean")
 
 
-LIMITS = {"max_trials", "max_hours", "max_stages", "timeout_seconds", "min_gain_pct", "noise_multiplier"}
+LIMITS = {"max_trials", "max_hours", "max_stages", "max_reported_tokens", "timeout_seconds", "min_gain_pct", "noise_multiplier"}
 
 
 def settings(spec):
     result = {key: value for key, value in spec.items() if key in LIMITS | {
-        "metric", "direction", "observe", "resources", "confirmation_alpha"}}
+        "metric", "direction", "observe", "resources", "confirmation_alpha", "confirmation_basis"}}
     if "seeds" in spec:
         result["confirmation_seeds"] = confirmation_seeds(spec)
     result["heldout_required"] = "heldout" in spec
+    result["heldout_checks"] = sorted(spec.get("heldout_checks", {}))
+    if "equivalence" in spec:
+        rule = spec["equivalence"]
+        if rule["mode"] == "exact":
+            result["equivalence"] = {"mode": "exact", "outputs": sorted(rule["outputs"])}
+            if "heldout_outputs" in rule:
+                result["equivalence"]["heldout_outputs"] = sorted(rule["heldout_outputs"])
+        else:
+            result["equivalence"] = rule
+            result["verification_schedule"] = equivalence.check_schedule(spec, result["confirmation_seeds"])
     return result
 
 
 def validate_setting(key, value, error):
-    if key in {"max_stages", "max_trials"}:
+    if key in {"max_stages", "max_trials", "max_reported_tokens"}:
         valid = type(value) is int and value >= 1
     elif key == "max_hours":
         valid = numbers(value, 0) and value > 0
@@ -84,6 +100,13 @@ def validate_setting(key, value, error):
 
 
 def check_budget(state, spec, error):
+    if "max_reported_tokens" in spec:
+        records = state.get("usage", [])
+        if not records or any(r.get("input") is None or r.get("output") is None for r in records):
+            raise error("The reported-token budget requires complete input and output usage records before starting a trial.")
+        used = sum(r["input"] + r["output"] for r in records)
+        if used >= spec["max_reported_tokens"]:
+            raise error(f"The reported-token budget has been reached ({used} input and output tokens).")
     if len(state["trials"]) >= spec["max_trials"]:
         raise error("The trial budget has been reached.")
     if state.get("stage", 1) > spec.get("max_stages", math.inf):
@@ -99,12 +122,12 @@ def sign_test(positive, negative):
     return min(1.0, 2 * tail / 2**total)
 
 
-def confirmation_seeds(spec):
+def confirmation_seeds(spec, rng=None):
     if "confirmation_seeds" in spec:
         return spec["confirmation_seeds"]
     # Freeze a distinct confirmation schedule before seeing any measurements.
     import random
-    rng = random.Random("bioopt-confirm-v1:" + json.dumps(spec["seeds"]))
+    rng = rng or random.Random("bioopt-confirm-v1:" + json.dumps(spec["seeds"]))
     used = set(spec["seeds"])
     chosen = []
     while len(chosen) < 2 * len(spec["seeds"]):
@@ -134,6 +157,11 @@ def assess(rows, spec):
              for block in by_seed.values()]
     wins, losses = sum(g > 0 for g in gains), sum(g < 0 for g in gains)
     alpha = spec.get("confirmation_alpha", 0.05)
+    caps = spec.get("resources", {}).get("limits", {})
+    basis = spec.get("confirmation_basis")
+    # Older receipts allowed either outcome. Split alpha when reassessing that design.
+    if caps and basis is None:
+        alpha /= 2
     baseline, winner = (sides_median[side] for side in sides)
     minimum = abs(baseline) * spec["min_gain_pct"] / 100
     median_gain = statistics.median(gains)
@@ -149,42 +177,69 @@ def assess(rows, spec):
         "observed": {name: {side: statistics.median(statistics.median(r["observed"][side][name] for r in block)
                                 for block in by_seed.values()) for side in sides} for name in spec["observe"]},
     }
-    caps = spec.get("resources", {}).get("limits", {})
     if caps:
         def failures(block, side):
             return violations({k: [r[side] if k == spec["metric"] else r["observed"][side][k]
                                    for r in block] for k in caps}, caps)
         result["resource_violations"] = {side: failures(rows, side) for side in sides}
+        if basis == "feasibility" or (basis is None and result["resource_violations"]["baseline"] and not result["confirmed"]):
+            differences = [int(bool(failures(block, "baseline"))) - int(bool(failures(block, "winner")))
+                           for block in by_seed.values()]
+            restored, regressed = differences.count(1), differences.count(-1)
+            feasibility_p = sign_test(restored, regressed)
+            result.update(basis="feasibility", feasibility_p_value=feasibility_p,
+                          feasible_seed_wins=restored, feasible_seed_losses=regressed,
+                          confirmed=restored > regressed and feasibility_p <= alpha)
         if result["resource_violations"]["winner"]:
             result["confirmed"] = False
-        elif result["resource_violations"]["baseline"] and not result["confirmed"]:
-            restored = sum(bool(failures(block, "baseline")) for block in by_seed.values())
-            result.update(basis="feasibility", feasibility_p_value=sign_test(restored, 0),
-                          feasible_seed_wins=restored, confirmed=sign_test(restored, 0) <= alpha)
     return result
 
 
 def reviewed_record(record, settings):
     if not record:
         return {}
+    if not isinstance(record, dict):
+        return {"confirmed": False, "error": "Invalid confirmation receipt"}
+    if not record.get("runs") and record.get("error") and record.get("confirmed") is False:
+        return record
     try:
         measured = assess(record["runs"], settings)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, IndexError):
         return {**record, "confirmed": False, "error": "Insufficient raw per-seed evidence for confirmation"}
     if record.get("confirmed") is False:
         measured["confirmed"] = False
     schedule = settings.get("confirmation_seeds")
     if schedule is not None and {r["seed"] for r in record["runs"]} != set(schedule):
         measured.update(confirmed=False, error="The receipt does not cover the frozen confirmation seeds")
-    elif schedule is None and "method" not in record:
+    elif schedule is None:
         measured.update(confirmed=False, error="No independent confirmation schedule recorded; run a fresh confirmation")
     return {**record, **measured}
 
 
-def delivery_confirmed(state):
+def performance_confirmed(state):
     settings = state.get("settings", {})
+    reservation = state.get("confirmation")
+    if reservation:
+        if not isinstance(reservation, dict) or reservation.get("status") != "complete":
+            return False
+        winner = next((r for r in state.get("trials", []) if r["id"] == state["winner"]), {})
+        design = reservation.get("design")
+        if (not isinstance(design, dict) or not winner.get("commit") or design.get("candidate") != winner["commit"]
+                or design.get("baseline") != state["baseline"].get("commit")
+                or design.get("min_gain_pct") != settings.get("min_gain_pct")):
+            return False
+    elif any(h.get("paired") for h in state.get("finish_history", [])):
+        return False
+    for name in settings.get("heldout_checks", []):
+        verdicts = state.get("heldout_checks", {}).get(name, {})
+        if any(verdicts.get(side) != "pass" for side in ("baseline", "winner")):
+            return False
     return all(reviewed_record(state.get(k), settings).get("confirmed") is True
                for k in ("paired", "heldout") if k == "paired" or k in state or settings.get("heldout_required"))
+
+
+def delivery_confirmed(state):
+    return performance_confirmed(state) and not equivalence.pending(state)
 
 
 def snapshot(paths, run, frozen, git, git_text, digest, error):
@@ -287,8 +342,73 @@ def gpu_snapshot(executable):
 def hardware(phase, with_gpu):
     return {
         "phase": phase, "time": now(), "platform": sys.platform, "cpu_count": os.cpu_count(),
+        "architecture": platform.machine(), "system_release": platform.release(), "python": platform.python_version(),
         "gpu": gpu_snapshot(shutil.which("nvidia-smi")) if with_gpu else "GPU monitoring was not requested",
     }
+
+
+def statistical_summary(state):
+    trials = len(state.get("trials", []))
+    alpha = state.get("settings", {}).get("confirmation_alpha", 0.05)
+    attempts = [state, *state.get("finish_history", [])]
+    reserved = any(row.get("confirmation") for row in attempts)
+    # Legacy measurements lack the durable pre-measurement reservation.
+    legacy = any(row.get("paired") and not row.get("confirmation") for row in attempts)
+    return {"exploratory_trials": trials, "nominal_alpha": alpha,
+            "hypothetical_independent_uncorrected_fwer": -math.expm1(trials * math.log1p(-alpha)),
+            "reserved_confirmations": int(reserved) if not legacy else None,
+            "allocated_fwer_upper_bound": alpha if reserved and not legacy else None}
+
+
+def evidence_scope(state):
+    settings = state.get("settings", {})
+    host = (state.get("hardware") or [{}])[-1]
+    facts = ["BioOpt generated this record for an AI-assisted optimization workflow.",
+             f"Selection considered {len(state.get('trials', []))} exploratory trials.",
+             "Measured platform and architecture: " + " ".join(str(host.get(k) or "unrecorded") for k in ("platform", "architecture")) + "."]
+    stats = statistical_summary(state)
+    facts.append(f"If each exploratory trial were an independent unadjusted test at alpha {stats['nominal_alpha']:g}, "
+                 f"the theoretical chance of at least one false positive would be {stats['hypothetical_independent_uncorrected_fwer']:.2%}.")
+    if stats["allocated_fwer_upper_bound"] is not None:
+        facts.append(f"The reserved fixed-schedule confirmation has a family-wise error bound of {stats['allocated_fwer_upper_bound']:.2%} under independent fair paired signs.")
+    if state.get("finished"):
+        outcome = "baseline retained" if state.get("winner") == "A0" else (
+            "confirmed for this workload" if delivery_confirmed(state) else "exploratory candidate")
+        facts.append(f"Delivery decision: {outcome}.")
+    if state.get("contract_sha256"):
+        facts.append(f"Frozen workload SHA-256: `{state['contract_sha256']}`.")
+    paired = reviewed_record(state.get("paired"), settings)
+    basis = paired.get("basis")
+    p = paired.get("feasibility_p_value" if basis == "feasibility" else "p_value")
+    if not paired.get("error") and basis and numbers(paired.get("alpha"), 0) and numbers(p, 0):
+        facts.append(f"Paired confirmation ({paired['basis']}): p = {p:.5g}, alpha = {paired['alpha']:.5g}, "
+                     f"{paired['independent_seeds']} distinct seeds.")
+    if state.get("confirmation", {}).get("status") == "spent":
+        facts.append("The run's independent confirmation was already spent. This selection is exploratory.")
+    if state.get("confirmation", {}).get("status") == "different":
+        facts.append("The selected revision failed byte-exact output comparison during confirmation.")
+    if state.get("heldout"):
+        ok = reviewed_record(state["heldout"], settings).get("confirmed")
+        facts.append("Held-out benchmark confirmation: " + ("passed." if ok else "unconfirmed."))
+    else:
+        facts.append("Held-out benchmark confirmation: unrecorded.")
+    checks = settings.get("heldout_checks") or []
+    if checks:
+        for name in checks:
+            result = state.get("heldout_checks", {}).get(name, {})
+            facts.append(f"Held-out case `{name}` — baseline {result.get('baseline', 'unrecorded')}, candidate {result.get('winner', 'unrecorded')}.")
+    else:
+        facts.append("Named held-out correctness cases: none recorded.")
+    rule = settings.get("equivalence", {})
+    if rule.get("mode") == "tolerant":
+        waiting = equivalence.pending(state)
+        facts.append("Tolerance-based equivalence. Required deployment targets: " + ", ".join(rule["targets"])
+                     + ". Pending receipts: " + (", ".join(waiting) or "none") + ".")
+    elif rule.get("mode") == "exact":
+        facts.append("Byte-exact comparison on the benchmark machine for: " + ", ".join(rule["outputs"]) + ".")
+    else:
+        facts.append("Target-deployment correctness requires a separate verification receipt.")
+    return facts
 
 
 def doctor(args):
@@ -332,7 +452,9 @@ def manage(args, run, state, spec, error):
                 path.rename(reports / name)
         state.setdefault("finish_history", []).append({
             "winner": state["winner"], "paired": state.pop("paired", None),
-            "heldout": state.pop("heldout", None),
+            "heldout": state.pop("heldout", None), "confirmation": state.pop("confirmation", None),
+            "heldout_checks": state.pop("heldout_checks", {}),
+            "deployments": state.pop("deployments", {}),
             "finished_at": state.pop("finished_at", None), "files": str(reports.relative_to(run)),
         })
         state["finished"] = False

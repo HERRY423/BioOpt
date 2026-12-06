@@ -449,13 +449,21 @@ class RunScanner:
 
 		medians = ended.get('medians') or {}
 		winner = ended.get('winner') or {}
-		paired = read_json(os.path.join(self.root, 'final.json')) or {}
+		paired = ended.get('paired')
+		if 'paired' not in ended and not ended.get('winner_changes'):
+			paired = read_json(os.path.join(self.root, 'final.json'))
+		summary = None
+		if isinstance(paired, dict) and paired.get('winner', winner.get('id')) == winner.get('id'):
+			timing = paired.get('paired') or {}
+			summary = paired.get('summary') or timing.get('verdict')
+			if summary and timing.get('planned_looks'):
+				summary += ', adjusted p = {:.3g} (alpha {:.3g})'.format(timing['p'], timing['alpha'])
+
 
 		return {'at': ended.get('ended_at'), 'winner': winner.get('label'),
 			'winner_median': medians.get('winner'), 'zero_median': medians.get(
 			'A0'), 'unit': medians.get('unit'), 'reason': (ended.get('reason')
-			or {}).get('text'), 'paired': paired.get('summary') if isinstance(
-			paired, dict) else None}
+			or {}).get('text'), 'paired': summary}
 
 	def stages(self, work):
 		"""`[[stage, status, detail]]` for the search's stages."""

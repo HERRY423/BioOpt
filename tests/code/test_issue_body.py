@@ -131,7 +131,7 @@ def rendering(suite, base):
 	suite.equal('the first paragraph is the opening sentence, then the fixed '
 		'sentences', lines[0], OPENING + ' ' + ' '.join(attribution.ISSUE_NOTES))
 	suite.check('the first paragraph says many bugs are edge cases, and '
-		'nothing about how the report was written', 'edge cases that a user '
+		'the footer discloses AI assistance', expected.rstrip().endswith(attribution.DISCLOSURE) and 'edge cases that a user '
 		'may never experience' in lines[0] and 'Claude' not in '\n'.join(lines)
 		and 'Generated with' not in '\n'.join(lines) and lines[1] == '',
 		lines[0][-300:])
@@ -175,7 +175,7 @@ def rendering(suite, base):
 	suite.equal('the categories are ## sections in the category order',
 		sections, ['## Wrong output', '## Crashes', '## Nondeterminism',
 		'## Silent acceptance of bad input', '## Performance',
-		'## Documentation mismatches'])
+		'## Documentation mismatches', attribution.EVIDENCE_HEADING])
 
 	titles = re.findall(r'(?m)^### (\d+)\. ', expected)
 	suite.equal('each bug is a ### section, numbered 1 to 8 in order', titles,
@@ -199,8 +199,14 @@ def rendering(suite, base):
 		manual == ['3', '5'] and 'unlike the other reproductions: it needs a '
 		'clang++' not in expected and 'unlike the other reproductions: it needs '
 		'the chromap source tree' in expected, manual)
-	suite.check('the body ends with the last bug\'s reproduction, with no '
-		'line after it', expected.endswith('</details>\n'))
+	suite.check('the last reproduction is followed by the AI disclosure',
+		expected.endswith('</details>\n\n' + attribution.footer(
+			'The verification table records 6 successful reruns and 2 manual checks.') + '\n'))
+	compact_path = os.path.join(base, 'compact.md')
+	code, _, err = run(DATA, '--title', TITLE, '--compact-disclosure', '--out', compact_path)
+	compact = read(compact_path) if code == 0 else ''
+	suite.check('compact issue retains provenance without the extended section', code == 0
+		and attribution.EVIDENCE_HEADING not in compact and compact.rstrip().endswith(attribution.DISCLOSURE), err)
 
 	code, err = check_file(TITLE, out)
 	suite.check('attribution.py check passes the body', code == 0, err)

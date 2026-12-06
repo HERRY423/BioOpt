@@ -44,6 +44,11 @@ def parser():
     for name in ("rmse", "brier", "ece", "average-precision"):
         compare.add_argument("--max-" + name + ("-drop" if name == "average-precision" else "-increase"),
                              type=float, dest="limit_" + name.replace("-", "_"))
+    response = actions.add_parser("response", help="check matched-control deltas per condition on a frozen responsive gene panel")
+    response.add_argument("expected", type=Path)
+    response.add_argument("actual", type=Path)
+    for name in ("targets", "controls", "panel"):
+        response.add_argument("--" + name, type=Path, required=True)
     return top
 
 
@@ -52,6 +57,9 @@ def execute(args):
         manifest = data.split(args.table, args.out, args.id, args.group, args.seed, args.validation_group, args.test_group, args.stratify, args.block_by)
         return {"split": str(args.out.resolve()), "folds": {k: {"samples": v["rows"], "groups": len(v["groups"])}
                                                             for k, v in manifest["folds"].items()}}
+    if args.action == "response":
+        from .response import compare_response
+        return compare_response(args.expected, args.actual, args.targets, args.controls, args.panel)
     if args.action == "compare":
         from .metrics import compare
         result = compare(args.expected, args.actual, args.targets, args.metric, args.max_drop, args.unit,

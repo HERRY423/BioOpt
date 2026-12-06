@@ -13,6 +13,9 @@ from . import intervals, profile, vcf
 def parser():
     p = argparse.ArgumentParser(prog="bioopt pipeline")
     commands = p.add_subparsers(dest="command", required=True)
+    doctor = commands.add_parser("doctor", help="check local workflow and truth-evaluation prerequisites")
+    doctor.add_argument("--engine", choices=("nextflow", "snakemake"), required=True)
+    doctor.add_argument("--truth", action="store_true", help="check Docker access and both pinned images locally")
     for name, help_text in [
         ("intersect", "intersect two reference-ordered BED masks"),
         ("scatter", "balance disjoint shards by covered reference bases"),
@@ -24,7 +27,7 @@ def parser():
         ("evaluate", "evaluate gathered calls against the locked small-variant and SV truth"),
     ]:
         sub = commands.add_parser(name, help=help_text)
-        sub.add_argument("--out", type=Path, required=True, help="new output directory")
+        sub.add_argument("--out", type=Path, required=name != "tune", help="new output directory")
         if name in ("intersect", "scatter", "project", "gather"):
             sub.add_argument("--fai", type=Path, required=True)
         if name == "intersect":
@@ -72,6 +75,8 @@ def parser():
             sub.add_argument("--input", type=Path, required=True)
             sub.add_argument("--baseline", default="1,0", metavar="SHARDS,GAP")
             sub.add_argument("--trial", action="append", metavar="SHARDS,GAP")
+            sub.add_argument("--plan-only", action="store_true", help="price the number of workflow launches without executing any")
+            sub.add_argument("--max-workflow-runs", type=int, help="limit launches including calibration and all rounds")
             sub.add_argument("--rounds", type=int, default=3)
             sub.add_argument(
                 "--expected", type=Path, help="independently known, representation-preserving output VCF"
@@ -95,6 +100,10 @@ def parser():
                 help="publisher MD5 or SHA256 list; repeatable",
             )
             sub.add_argument("--stratum", action="append", default=[], metavar="NAME=BED")
+            sub.add_argument("--require-class", action="append", default=[], metavar="SCOPE=CLASS",
+                             help="require truth and query support for SNP, INDEL or SV in overall or a named stratum")
+            sub.add_argument("--max-engine-delta", type=float, metavar="FRACTION",
+                             help="also run hap.py xcmp and bound per-class precision and recall differences from vcfeval")
             for kind in ("small", "sv"):
                 sub.add_argument(
                     f"--{kind}-truth-sample", help="explicit header alias for this known single-sample truth"
@@ -129,9 +138,11 @@ def execute(args):
             args.usd_per_gib_hour,
             args.samples,
         )
+    if args.command == "doctor":
+        from .tune import doctor
+        return doctor(args)
     if args.command == "tune":
         from .tune import tune
-
         return tune(args)
     from . import truth
 

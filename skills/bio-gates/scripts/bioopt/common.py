@@ -3,6 +3,9 @@ import gzip
 GZIP_SUFFIXES = (".gz", ".bgz", ".bgzf")
 
 
+EDGE_CASES = ("variants", "population", "clustering", "spatial", "response")
+
+
 class Difference(Exception):
     """Two readable inputs differ under the selected comparison."""
 

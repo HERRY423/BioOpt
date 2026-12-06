@@ -1,12 +1,15 @@
 """Portable benchmark and worktree runner for the auto-optimize skill."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
+import random
 import statistics
 import subprocess
 import sys
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -17,6 +20,7 @@ else:
 
 from autoopt_files import atomic_write as write_bytes, digest, load_digest_cache
 import autoopt_control as control
+import autoopt_equivalence as equivalence
 import autoopt_report as reporting
 import autoopt_resources as resources
 import autoopt_ship as shipping
@@ -24,6 +28,10 @@ import autoopt_ship as shipping
 
 class RunError(Exception):
     """A configuration, worktree, command or benchmark error."""
+
+
+class OutputDifference(RunError):
+    """A successful emitter returned bytes differing from the frozen baseline."""
 
 
 def is_number(value):
@@ -86,8 +94,8 @@ def read_config(path):
     spec = read_json(path)
     required = {"benchmark", "gate", "metric", "files", "seeds"}
     optional = {"direction", "min_gain_pct", "noise_multiplier", "timeout_seconds", "max_trials",
-                "observe", "checks", "profile", "launcher", "max_hours", "max_stages", "gate_each_seed",
-                "heldout", "heldout_gate", "monitor_gpu", "resources", "confirmation_alpha", "confirmation_seeds"}
+                "observe", "checks", "profile", "launcher", "max_hours", "max_stages", "max_reported_tokens", "gate_each_seed",
+                "heldout", "heldout_gate", "heldout_checks", "monitor_gpu", "resources", "confirmation_alpha", "confirmation_seeds", "equivalence"}
     if not isinstance(spec, dict) or not required <= spec.keys() or spec.keys() - required - optional:
         raise RunError("Invalid config keys. Use the schema in SKILL.md.")
     for key in ("benchmark", "gate"):
@@ -130,6 +138,12 @@ def read_config(path):
 def fingerprints(config, spec, cache=None):
     paths = [config, *((config.parent / name).resolve() for name in spec["files"])]
     return {str(path): digest(path, cache) for path in paths}
+
+
+def contract_sha256(config, spec, frozen):
+    # Keep the signed-off contents comparable after moving a bundle between hosts.
+    claims = [frozen[str(config)], [[name, frozen[str((config.parent / name).resolve())]] for name in spec["files"]]]
+    return hashlib.sha256(json.dumps(claims, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def command_for(arguments, config, tree, seed):
@@ -204,9 +218,26 @@ def check_revision(config, spec, tree, logs):
         invoke("check", config, spec, tree, seeds[0], logs / f"check-{name}", arguments)
 
 
-def measure(config, spec, tree, commit, logs):
+def exact_outputs(config, spec, tree, seeds, logs, expected=None, field="outputs"):
+    hashes = {}
+    for name, argv in spec.get("equivalence", {}).get(field, {}).items():
+        hashes[name] = {}
+        for seed in seeds:
+            log = logs / "exact" / ("output-" + name) / str(seed)
+            invoke("byte-exact output", config, spec, tree, seed, log, argv)
+            data = log.with_suffix(".stdout.log")
+            value = digest(data)
+            data.unlink()
+            hashes[name][str(seed)] = value
+            if expected is not None and expected.get(name, {}).get(str(seed)) != value:
+                raise OutputDifference(f"Byte-exact output {name} differs from the baseline at seed {seed}.")
+    return hashes
+
+
+def measure(config, spec, tree, commit, logs, expected_outputs=None):
     require_clean(tree, commit)
     check_revision(config, spec, tree, logs)
+    outputs = exact_outputs(config, spec, tree, spec["seeds"], logs, expected_outputs)
     rows = [
         invoke("benchmark", config, spec, tree, seed, logs / f"sample-{index}")
         for index, seed in enumerate(spec["seeds"], 1)
@@ -216,6 +247,8 @@ def measure(config, spec, tree, commit, logs):
         "values": [row[spec["metric"]] for row in rows],
         "observed": {name: [row[name] for row in rows] for name in spec["observe"]},
     }
+    if outputs:
+        result["exact_outputs"] = outputs
     if "resources" in spec:
         limits = spec["resources"]["limits"]
         result["violations"] = resources.violations({name: [row[name] for row in rows] for name in limits}, limits)
@@ -255,10 +288,15 @@ def pair(run, config, spec, baseline, winner, label="paired"):
     sides = {"baseline": baseline, "winner": winner}
     logs = run / "logs" / label
     schedule = control.confirmation_seeds(spec)
+    expected = None
     for side, entry in sides.items():
         tree = run / entry["id"]
         require_clean(tree, entry["commit"])
         check_revision(config, {**spec, "seeds": schedule}, tree, logs / side)
+        field = "outputs" if label == "paired" else "heldout_outputs"
+        expected = exact_outputs(config, spec, tree, schedule, logs / side, expected, field)
+        if expected:
+            write_json(logs / side / "exact-outputs.json", expected)
     for index, seed in enumerate(schedule):
         row = {"seed": seed, "pass": 1}
         order = list(sides) if index % 2 == 0 else list(reversed(sides))
@@ -274,9 +312,63 @@ def pair(run, config, spec, baseline, winner, label="paired"):
     return rows
 
 
+def confirm_selection(run, config, spec, state, baseline, winner, cache):
+    """Spend this run's fixed-schedule confirmation once, including interruptions."""
+    ledger = run / "confirmation.json"
+    design = {"baseline": baseline["commit"], "candidate": winner["commit"],
+              "config_sha256": state["fingerprints"][str(config)],
+              "min_gain_pct": spec["min_gain_pct"], "basis": spec["confirmation_basis"]}
+    if ledger.exists():
+        previous = read_json(ledger)
+        if previous["design"] == design and previous["status"] in {"complete", "different"}:
+            state.update(previous["evidence"])
+            state["confirmation"] = {"status": previous["status"], "design": design}
+            return
+        state["confirmation"] = {"status": "spent", "design": design}
+        return
+    if any(h.get("paired") for h in state.get("finish_history", [])):
+        state["confirmation"] = {"status": "spent", "design": design}
+        return
+    reservation = {"status": "reserved", "design": design}
+    write_json(ledger, reservation)
+    evidence = {}
+    for label in ("paired", "heldout"):
+        if label == "heldout" and "heldout" not in spec:
+            continue
+        timing = spec if label == "paired" else {**spec, "benchmark": spec["heldout"], "gate": spec.get("heldout_gate", spec["gate"])}
+        try:
+            evidence[label] = control.assess(pair(run, config, timing, baseline, winner, label), spec)
+        except OutputDifference as exc:
+            evidence[label] = {"confirmed": False, "error": str(exc), "runs": []}
+            reservation["status"] = "different"
+            break
+    cases = {}
+    seed = control.confirmation_seeds(spec)[0]
+    for name, argv in spec["heldout_checks"].items():
+        cases[name] = {}
+        for side, entry in (("baseline", baseline), ("winner", winner)):
+            tree = run / entry["id"]
+            try:
+                invoke("heldout check", config, spec, tree, seed, run / "logs" / "heldout-checks" / ("case-" + name) / side, argv)
+            except RunError:
+                cases[name][side] = "failed"
+            else:
+                cases[name][side] = "pass"
+            require_clean(tree, entry["commit"])
+    evidence["heldout_checks"] = cases
+    if fingerprints(config, spec, cache) != state["fingerprints"]:
+        raise RunError("Frozen inputs changed during confirmation.")
+    if reservation["status"] == "reserved":
+        reservation["status"] = "complete"
+    write_json(ledger, {**reservation, "evidence": evidence})
+    state.update(evidence)
+    state["confirmation"] = reservation
+
+
 def init(args, run):
     config = Path(args.config).resolve()
     spec = read_config(config)
+    spec["confirmation_seeds"] = control.confirmation_seeds(spec, random.SystemRandom())
     directories = [(config.parent / p).resolve() for p in spec["files"] if (config.parent / p).is_dir()]
     if any(run.is_relative_to(d) for d in directories):
         raise RunError("Place the run outside frozen input directories.")
@@ -314,6 +406,7 @@ def init(args, run):
         "source_had_uncommitted_changes": dirty,
         "config": str(config),
         "fingerprints": frozen,
+        "contract_sha256": contract_sha256(config, spec, frozen),
         "baseline": {"id": "A0", "commit": baseline},
         "winner": "A0",
         "active": None,
@@ -325,9 +418,11 @@ def init(args, run):
     write_json(run / "input-digests.json", cache)
     if standalone:
         state["standalone"] = standalone
+    if spec.get("equivalence", {}).get("mode") == "tolerant":
+        state["verification_id"] = uuid.uuid4().hex
     return state
 
-def mutate(args, run, state, config, spec):
+def mutate(args, run, state, config, spec, cache=None):
     action = args.action
     winner_id = state["winner"]
     baseline = state["baseline"]
@@ -336,6 +431,10 @@ def mutate(args, run, state, config, spec):
     )
     if state["finished"]:
         raise RunError("This run is complete. Use status to read it.")
+    if "equivalence" in spec and action in {"baseline", "score", "finish"}:
+        host = equivalence.machine(state["contract_sha256"])
+        if state.setdefault("benchmark_host", host) != host:
+            raise RunError("Use the original benchmark machine for selection and timing confirmation.")
     if action == "baseline":
         if "values" in baseline:
             raise RunError("The baseline is already recorded.")
@@ -383,7 +482,7 @@ def mutate(args, run, state, config, spec):
                 state.setdefault("hardware", []).append(control.hardware(trial_id, True))
             git(run / "repo", "update-ref", f"refs/autoopt/trials/{trial_id}", commit)
             try:
-                active.update(measure(config, spec, tree, commit, run / "logs" / trial_id))
+                active.update(measure(config, spec, tree, commit, run / "logs" / trial_id, baseline.get("exact_outputs")))
             except RunError as error:
                 active.update({"kept": False, "error": str(error)})
             else:
@@ -405,14 +504,7 @@ def mutate(args, run, state, config, spec):
         raise RunError("No selected iteration satisfies the resource limits.")
     if winner_id != "A0":
         state.setdefault("hardware", []).append(control.hardware("finish", spec["monitor_gpu"]))
-        rows = pair(run, config, spec, baseline, winner)
-        state["paired"] = control.assess(rows, spec)
-        if "heldout" in spec:
-            heldout_spec = {**spec, "benchmark": spec["heldout"], "gate": spec.get("heldout_gate", spec["gate"])}
-            holdout_rows = pair(run, config, heldout_spec, baseline, winner, "heldout")
-            state["heldout"] = control.assess(holdout_rows, spec)
-            if state["heldout"].get("resource_violations", {}).get("winner"):
-                raise RunError("Held-out winner exceeded a resource limit. See logs/heldout.")
+        confirm_selection(run, config, spec, state, baseline, winner, cache)
         if "profile" in spec:
             winner["profile"] = capture_profile(config, spec, run / winner["id"], winner["commit"],
                                                 run / "logs" / winner["id"] / "final-profile")
@@ -421,6 +513,86 @@ def mutate(args, run, state, config, spec):
         write_bytes(run / name, patch)
     state["finished"] = True
     state["finished_at"] = control.now()
+
+
+def verify_deployment(args, state):
+    config = Path(args.config).resolve()
+    spec = read_config(config)
+    cache = {}
+    frozen = fingerprints(config, spec, cache)
+    contract = contract_sha256(config, spec, frozen)
+    spec["confirmation_seeds"] = state.get("settings", {}).get("confirmation_seeds", control.confirmation_seeds(spec))
+    if contract != state.get("contract_sha256"):
+        raise RunError("Deployment verification requires the same frozen contract and a run with a portable contract digest.")
+    baseline, winner = shipping.complete_entries(state)
+    if not state.get("finished") or not winner:
+        raise RunError("Deployment verification requires a finished selection.")
+    target = getattr(args, "target", None)
+    rule = spec.get("equivalence", {})
+    host = None
+    if rule.get("mode") == "tolerant":
+        if target not in rule["targets"]:
+            raise RunError("Select a frozen deployment target with --target.")
+        host = equivalence.machine(contract)
+        if host == state.get("benchmark_host"):
+            raise RunError("Tolerance verification requires a different deployment machine.")
+    elif target:
+        raise RunError("--target is only used for a frozen tolerant equivalence contract.")
+    sides = (("baseline", Path(args.baseline_tree).resolve(), baseline),
+             ("candidate", Path(args.candidate_tree).resolve(), winner))
+    out = Path(args.out).resolve()
+    if any(out.is_relative_to(tree) for _, tree, _ in sides) or any(out.is_relative_to(Path(p)) for p in frozen):
+        raise RunError("Place deployment receipts outside the checkouts and frozen inputs.")
+    for _, tree, entry in sides:
+        require_clean(tree, entry["commit"])
+    out.mkdir(parents=True, exist_ok=False)
+    schedule = control.confirmation_seeds(spec)
+    receipt = {"status": "pass", "contract_sha256": contract, "environment": control.hardware("deployment", spec["monitor_gpu"]),
+               "scope": "correctness on the executing deployment", "revisions": {}}
+    commands = equivalence.check_commands(spec)
+    receipt["check_seeds"] = equivalence.check_schedule(spec, schedule)
+    if host:
+        receipt.update(target=target, host_sha256=host, benchmark_host=state["benchmark_host"],
+                       verification_id=state["verification_id"])
+    expected_outputs = {}
+    for side, tree, entry in sides:
+        logs = out / side
+        results = {}
+        for name, argv in commands.items():
+            results[name] = "pass"
+            for seed in receipt["check_seeds"][name]:
+                try:
+                    invoke("verification", config, spec, tree, seed, logs / name / str(seed), argv)
+                except RunError:
+                    results[name] = "failed"
+                    receipt["status"] = "different"
+                    break
+        require_clean(tree, entry["commit"])
+        receipt["revisions"][side] = {"commit": entry["commit"], "checks": results}
+        if rule.get("mode") == "exact":
+            for field in ("outputs", "heldout_outputs"):
+                if field in rule:
+                    try:
+                        hashes = exact_outputs(config, spec, tree, schedule, logs / field, expected_outputs.get(field), field)
+                        receipt["revisions"][side]["exact_" + field] = hashes
+                        expected_outputs[field] = hashes
+                    except RunError as exc:
+                        receipt["revisions"][side][field + "_error"] = str(exc)
+                        receipt["status"] = "different"
+            require_clean(tree, entry["commit"])
+    if fingerprints(config, spec, cache) != frozen:
+        raise RunError("Frozen inputs changed during deployment verification.")
+    write_json(out / "verification.json", receipt)
+    print(json.dumps(receipt, indent=2))
+    return receipt["status"] == "pass"
+
+
+def accept_verification(args, state):
+    receipt = read_json(Path(args.receipt))
+    target = receipt.get("target") if isinstance(receipt, dict) else None
+    if not state.get("finished") or not equivalence.valid_receipt(state, target, receipt):
+        raise RunError("Receipt does not verify this selection, deployment target and frozen checks.")
+    state.setdefault("deployments", {})[target] = receipt
 
 
 def parse_arguments():
@@ -440,6 +612,12 @@ def parse_arguments():
     discard.add_argument("--reason", required=True)
     for action in ("baseline", "score", "status", "finish"):
         sub.add_parser(action)
+    deployment = sub.add_parser("verify-deployment", help="replay frozen correctness checks against two clean deployment checkouts")
+    for key in ("baseline-tree", "candidate-tree", "config", "out"):
+        deployment.add_argument("--" + key, required=True)
+    deployment.add_argument("--target", help="deployment name in a tolerant equivalence contract")
+    receipt = sub.add_parser("accept-verification", help="attach a correctness receipt from a frozen deployment target")
+    receipt.add_argument("--receipt", required=True)
     control.register(sub)
     reporting.register(sub)
     shipping.register(sub)
@@ -459,9 +637,13 @@ def main():
     if args.action == "init":
         state = init(args, run)
         write_json(state_file, state)
+    elif args.action == "verify-deployment":
+        if not verify_deployment(args, read_json(state_file)):
+            sys.exit(1)
+        return
     elif args.action == "status":
         state = read_json(state_file)
-    elif args.action in {"table", "show", "path", "pareto", "dashboard", "report"}:
+    elif args.action in {"table", "show", "path", "pareto", "dashboard", "report", "review-log"}:
         reporting.handle(args, run, read_json(state_file))
         return
     else:
@@ -481,19 +663,29 @@ def main():
                 cache = {} if args.action == "finish" else load_digest_cache(cache_file)
                 if fingerprints(config, spec, cache) != state["fingerprints"]:
                     raise RunError("The config or frozen inputs changed. Restore them or start a new run.")
+                if "confirmation_seeds" in state.get("settings", {}):
+                    spec["confirmation_seeds"] = state["settings"]["confirmation_seeds"]
                 spec.update(state.get("overrides", {}))
+                spec["confirmation_basis"] = "feasibility" if state["baseline"].get("violations") else "objective"
+                state["settings"] = control.settings(spec)
                 state.setdefault("created_at", control.now())
-                if args.action in {"config", "reopen"}:
+                if args.action == "accept-verification":
+                    accept_verification(args, state)
+                elif args.action in {"config", "reopen"}:
                     if not control.manage(args, run, state, spec, RunError):
                         return
                 else:
-                    mutate(args, run, state, config, spec)
+                    mutate(args, run, state, config, spec, cache)
                 state["settings"] = control.settings(spec)
                 if fingerprints(config, spec, cache) != state["fingerprints"]:
                     raise RunError("The benchmark changed frozen inputs. The result was not saved.")
                 write_json(cache_file, cache)
             write_json(state_file, state)
-            if args.action == "finish":
+            if args.action == "accept-verification" and control.delivery_confirmed(state):
+                baseline, winner = shipping.complete_entries(state)
+                write_bytes(run / "winner.patch", shipping.committed_patch(run / "repo", baseline, winner))
+                (run / "candidate.patch").unlink(missing_ok=True)
+            if args.action in {"finish", "accept-verification"}:
                 reporting.write_final(run, state)
     print(json.dumps(state, indent=2, ensure_ascii=True))
 

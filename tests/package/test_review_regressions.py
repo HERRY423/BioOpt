@@ -34,6 +34,7 @@ def test_sign_test_blocks_noisy_and_pseudoreplicated_delivery(tmp_path):
     assert result["independent_seeds"] == 3 and result["p_value"] == 0.25 and not result["confirmed"]
     good = record(range(6), [80]*6)
     assert not control.reviewed_record(good, settings)["confirmed"]
+    assert not control.reviewed_record({**good, "method": "sign test"}, settings)["confirmed"]
     settings["confirmation_seeds"] = list(range(6))
     state = {"settings":settings,"paired": good,"finished":True,"winner":"A1",
              "baseline":{"id":"A0","values":[100]},"trials":[{"id":"A1","parent":"A0","kept":True,"values":[80]}]}
@@ -418,3 +419,73 @@ def test_variant_evaluator_container_mounts_inputs_read_only(tmp_path):
     assert str(inputs[2]) + ".fai:/bioopt/ref.fa.fai:ro" in cmd
     with pytest.raises(ValueError, match="sha256"):
         command_paths(*inputs, tmp_path, "hap.py", "registry/hap.py:latest", None)
+
+
+@pytest.mark.parametrize("reject_case", [False, True])
+def test_frozen_confirmation_reopen_and_deployment(tmp_path, monkeypatch, capsys, reject_case):
+    import shutil
+    root, contract = tmp_path / "run", tmp_path / "contract"
+    contract.mkdir()
+    source = tmp_path / "cost.txt"
+    source.write_text("100")
+    (contract / "case.py").write_text("from pathlib import Path\nimport sys\nsys.exit(int(Path('cost.txt').read_text()) < int(sys.argv[1]))")
+    cfg = {"metric": "cost", "seeds": [1, 2, 3], "files": ["case.py"], "gate": ["{python}", "-c", "pass"],
+           "benchmark": ["{python}", "-c", "import json;print(json.dumps({'cost':int(open('cost.txt').read())}))"],
+           "heldout_checks": {"rare": ["{python}", "{spec}/case.py", "90" if reject_case else "20"],
+                              "small": ["{python}", "{spec}/case.py", "0"]}}
+    (contract / "config.json").write_text(json.dumps(cfg))
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["autoopt", "--run", str(root), *map(str, args)])
+        autoopt.main()
+        return json.loads(capsys.readouterr().out)
+    def trial(value):
+        active = run("start", "--idea", "change cost")["active"]["id"]
+        tree = root / active
+        (tree / source.name).write_text(str(value))
+        subprocess.run(["git", "-C", str(tree), "-c", "user.name=T", "-c", "user.email=t@example.org",
+                        "-c", "commit.gpgSign=false", "commit", "-qam", f"cost {value}"], check=True)
+        run("score")
+    run("init", "--file", source, "--config", contract / "config.json")
+    run("baseline")
+    trial(80)
+    assert not (root / "logs/heldout-checks").exists()
+    state = run("finish")
+    assert state["paired"]["confirmed"]
+    assert control.delivery_confirmed(state) is (not reject_case)
+    assert state["heldout_checks"]["small"] == {"baseline": "pass", "winner": "pass"}
+    evidence = (root / "confirmation.json").read_bytes()
+    if reject_case:
+        assert state["heldout_checks"]["rare"]["winner"] == "failed" and (root / "candidate.patch").is_file()
+        return
+    assert (root / "winner.patch").is_file()
+    draft = run("ship", "--mode", "pr", "--branch", "faster", "--base", "main")
+    assert "BioOpt" in str(draft) and "rare" in str(draft) and state["contract_sha256"] in str(draft)
+    relocated = tmp_path / "relocated"
+    shutil.copytree(contract, relocated)
+    verify = ("verify-deployment", "--config", relocated / "config.json", "--baseline-tree", root / "A0",
+              "--candidate-tree", root / "A1", "--out")
+    checked = run(*verify, tmp_path / "verification")
+    assert checked["status"] == "pass" and checked["revisions"]["candidate"]["checks"]["case-rare"] == "pass"
+    (relocated / "case.py").write_text("raise SystemExit(1)")
+    with pytest.raises(autoopt.RunError, match="same frozen contract"):
+        run(*verify, tmp_path / "wrong")
+    run("reopen", "--reason", "Inspect again")
+    again = run("finish")
+    assert again["paired"] == state["paired"] and (root / "confirmation.json").read_bytes() == evidence
+    run("reopen", "--reason", "Explore a different change")
+    trial(50)
+    changed = run("finish")
+    assert changed["confirmation"]["status"] == "spent" and not control.delivery_confirmed(changed)
+    assert "paired" not in changed and not (root / "winner.patch").exists()
+    assert (root / "candidate.patch").is_file() and (root / "confirmation.json").read_bytes() == evidence
+
+
+def test_reported_token_budget_counts_cached_input_once():
+    state = {"created_at": control.now(), "trials": [], "usage": [{"input": 100, "cached_input": 90, "output": 5}]}
+    spec = {"max_trials": 2, "max_reported_tokens": 106}
+    control.check_budget(state, spec, ValueError)
+    with pytest.raises(ValueError, match="reported-token budget has been reached"):
+        control.check_budget(state, {**spec, "max_reported_tokens": 105}, ValueError)
+    state["usage"][0]["output"] = None
+    with pytest.raises(ValueError, match="complete input and output"):
+        control.check_budget(state, spec, ValueError)

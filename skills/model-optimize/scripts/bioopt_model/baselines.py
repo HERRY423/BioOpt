@@ -17,22 +17,28 @@ def fit(x, y, groups):
     return {"linear_coef": coef, "linear_intercept": mean_y - mean_x @ coef, "target_mean": mean_y}
 
 
-def check(params, x, y, candidate, groups, task, margin):
+def predictions(params, x, y):
     x = np.asarray(x, dtype=np.float64)
     linear = (x @ params["linear_coef"] + params["linear_intercept"]).reshape(y.shape)
     constant = np.broadcast_to(params["target_mean"], (len(y), params["target_mean"].size)).reshape(y.shape)
+    return {"mean": constant, "linear": linear}
+
+
+def check(params, x, y, candidate, groups, task, margin):
+    values = predictions(params, x, y)
+    constant, linear = values["mean"], values["linear"]
     if task == "binary":
         linear = np.clip(linear, 0, 1)
         candidate = probabilities(candidate, "logits")
     def loss(output):
         targets, values = units(y, output, groups)
         mse = np.mean((targets.astype(np.float64) - values)**2, axis=0)
-        scores = np.sqrt(mse) if task == "regression" else mse
+        scores = mse if task == "binary" else np.sqrt(mse)
         if not np.all(np.isfinite(scores)):
             raise ValueError("nonfinite simple baseline loss")
         return scores.astype(float)
     const_loss, linear_loss, model_loss = map(loss, (constant, linear, candidate))
     gain = np.minimum(const_loss, linear_loss) - model_loss
-    return {"metric": "rmse" if task == "regression" else "brier", "mean": const_loss.tolist(),
+    return {"metric": "brier" if task == "binary" else "rmse", "mean": const_loss.tolist(),
             "linear": linear_loss.tolist(), "candidate": model_loss.tolist(), "minimum_gain": margin,
             "passed": bool(np.all((gain > 0) & (gain >= margin)))}

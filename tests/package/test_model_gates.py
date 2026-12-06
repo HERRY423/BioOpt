@@ -123,3 +123,38 @@ def test_group_scores_for_extreme_finite_predictions():
     assert quality("pearson", scores, scores, groups) == pytest.approx([1])
     ci = cluster_interval("auroc", y, scores, groups, "group", 80, 11)
     assert ci["interval"] == [1, 1]
+
+
+def test_matched_response_gate_rejects_silent_loss_in_one_condition(tmp_path, capsys):
+    np = pytest.importorskip("numpy")
+    genes = np.array([f"g{i}" for i in range(1000)])
+    ids = np.array(["a1", "a2", "b1", "b2"])
+    labels = ["a", "a", "b", "b"]
+    controls = np.tile(np.arange(len(genes), dtype=float), (4, 1)) + np.arange(4)[:, None]
+    targets = controls.copy()
+    targets[:, :3] += [[2, -1, 3], [2, -1, 3], [-2, 4, 1], [-2, 4, 1]]
+    panel = tmp_path / "panel.json"
+    panel.write_text(json.dumps({"genes": ["g0", "g1", "g2"], "min_delta_pearson": .95,
+                                 "max_delta_rmse": .25, "min_direction_agreement": 1}))
+    def save(name, values, reverse=False):
+        path = tmp_path / (name + ".npz")
+        order = slice(None, None, -1 if reverse else 1)
+        np.savez(path, ids=ids[order], values=values[order, order], outputs=genes[order], groups=np.array(labels)[order])
+        return path
+
+    expected = save("expected", targets)
+    actual = save("actual", targets, True)
+    args = ("--controls", save("controls", controls, True), "--targets", save("observed", targets), "--panel", panel)
+    good = command(capsys, "response", expected, actual, *args)
+    assert good["conditions"]["b"]["candidate"]["delta_pearson"] == pytest.approx(1)
+    assert len(good["sha256"]["panel"]) == 64
+    collapsed = targets.copy()
+    collapsed[2:] = controls[2:]
+    assert np.corrcoef(targets.ravel(), collapsed.ravel())[0, 1] > .999
+    save("actual", collapsed, True)
+    bad = command(capsys, "response", expected, actual, *args, code=1)
+    assert bad["conditions"]["a"]["candidate"]["passed"]
+    b = bad["conditions"]["b"]["candidate"]
+    assert not b["passed"] and b["delta_pearson"] is None and b["direction_agreement"] == 0
+    save("observed", controls)
+    assert "no between-gene variation" in command(capsys, "response", expected, actual, *args, code=2)["detail"]

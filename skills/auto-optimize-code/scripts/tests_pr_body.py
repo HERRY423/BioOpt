@@ -1131,7 +1131,7 @@ SECTIONS = (
 SOURCES = {'coverage': 'coverage.tsv and parts.tsv'}
 
 
-def render(tables, prose, problems):
+def render(tables, prose, problems, compact=False):
 	ctx = Context(tables, prose, problems)
 	blocks = [opening(ctx)]
 	dropped = []
@@ -1156,7 +1156,9 @@ def render(tables, prose, problems):
 	text = '\n\n'.join('\n'.join(block) for block in blocks)
 	text = re.sub(r'\n{3,}', '\n\n', text).strip('\n') + '\n'
 
-	return text, dropped, unused
+	footer = attribution.footer('The test inventory identifies {} tests across {} modules.'
+		.format(tables['tests'], len(tables['modules'])), compact)
+	return text + '\n' + footer + '\n', dropped, unused
 
 
 # The template ----------------------------------------------------------------
@@ -1208,6 +1210,7 @@ def read_config(path, problems):
 def main(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__,
 		formatter_class=argparse.RawDescriptionHelpFormatter)
+	parser.add_argument('--compact-disclosure', action='store_true', help='use a one-line provenance footer')
 	parser.add_argument('data', help='the folder of tables and prose, '
 		'$WORK/ship/pr-tests')
 	parser.add_argument('--prose', help='the prose file (default: DIR/prose.md)')
@@ -1256,7 +1259,7 @@ def main(argv=None):
 
 	prose = read_prose(args.prose or os.path.join(args.data, 'prose.md'),
 		problems)
-	text, dropped, unused = render(tables, prose, problems)
+	text, dropped, unused = render(tables, prose, problems, args.compact_disclosure)
 	text = publish.fill_numbers(text, args.data, problems)
 
 	return publish.emit('tests_pr_body', text, problems, args.title, args.out,

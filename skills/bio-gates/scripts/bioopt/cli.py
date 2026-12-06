@@ -12,7 +12,7 @@ import zlib
 from zipfile import BadZipFile
 
 from . import anndata_gate, fixtures, proofs, table, variants
-from .common import Difference
+from .common import Difference, EDGE_CASES
 
 
 def parser():
@@ -23,6 +23,10 @@ def parser():
     commands.add_parser("measure", help="measure a benchmark's runtime, memory and I/O costs")
     gate = commands.add_parser("gate", help="compare a reference output and a candidate")
     formats = gate.add_subparsers(dest="kind", required=True)
+    edge = formats.add_parser("edge-suite", help="require the frozen tracking cases on candidate outputs")
+    edge.add_argument("expected", type=Path, help="frozen edge-suite directory")
+    edge.add_argument("actual", type=Path, help="directory of measured candidate outputs")
+    edge.add_argument("--case", choices=EDGE_CASES, action="append", help="check only the named case, repeatable")
     for name, description in (("table", "keyed TSV or CSV"), ("anndata", "AnnData .h5ad"),
                               ("vcf", "normalized VCF records"), ("variant-truth", "benchmark small variants or SVs on confident regions"),
                               ("parquet", "logical Parquet or Arrow rows"),
@@ -67,13 +71,14 @@ def parser():
             mode.add_argument("--pre-normalized", action="store_true", help="both inputs already use the same normalization")
     prove = commands.add_parser("prove", help="require a positive control and detect planted faults")
     cases = prove.add_subparsers(dest="kind", required=True)
-    for kind in ("table", "anndata", "vcf", "parquet", "arrow", "spatialdata", "stochastic"):
+    for kind in ("table", "anndata", "vcf", "parquet", "arrow", "spatialdata", "stochastic", "edge-suite"):
         sub = cases.add_parser(kind)
         if kind == "vcf":
             sub.add_argument("--pre-normalized", action="store_true", help="exercise the pre-normalized gate")
     fixture = commands.add_parser("fixture", help="list, fetch or verify checksum-pinned inputs")
     actions = fixture.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
+    actions.add_parser("edge-suite", help="materialize held-out inputs and planted faults").add_argument("--dir", type=Path, required=True)
     fetch = actions.add_parser("fetch")
     fetch.add_argument("id")
     fetch.add_argument("--dir", type=Path, required=True, help="destination or existing fixture cache")
@@ -85,6 +90,13 @@ def parser():
 
 
 def execute(args):
+    if getattr(args, "action", None) == "edge-suite" or getattr(args, "kind", None) == "edge-suite":
+        from . import edge_suite
+        if args.command == "fixture":
+            return edge_suite.create(args.dir)
+        if args.command == "prove":
+            return edge_suite.prove()
+        return edge_suite.check(args.expected, args.actual, args.case or EDGE_CASES)
     if args.command == "fixture":
         if args.action == "list":
             return {"fixtures": fixtures.catalog()}

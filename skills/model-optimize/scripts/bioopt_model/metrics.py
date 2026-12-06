@@ -115,12 +115,13 @@ def units(targets, values, groups):
     return y, x
 
 
-def quality(metric, targets, values, groups=None, prediction_space=None):
+def quality(metric, targets, values, groups=None, prediction_space=None, *, allow_constant_targets=False):
     if metric == "auroc" and prediction_space and (groups is not None or prediction_space == "probability"):
         values = probabilities(values, prediction_space)
     y, x = units(targets, values, groups)
     scorer = {"auroc": binary_auc, "pearson": pearson}[metric]
-    return [scorer(label, score) for label, score in zip(y.T, x.T)]
+    return [None if allow_constant_targets and metric == "pearson" and np.all(label == label[0])
+            else scorer(label, score) for label, score in zip(y.T, x.T)]
 
 
 def additional_scores(metric, targets, values, groups, space):
@@ -193,7 +194,8 @@ def validate_drop(metric, drop):
         raise ValueError(f"max_drop for {metric} must be finite and in [0, {limit}]")
 
 
-def gate(expected, actual, metric=None, max_drop=None, targets=None, groups=None, *, limits=None, prediction_space="logits"):
+def gate(expected, actual, metric=None, max_drop=None, targets=None, groups=None, *, limits=None, prediction_space="logits",
+         allow_constant_targets=False):
     numeric(expected)
     numeric(actual)
     if expected.shape != actual.shape:
@@ -205,21 +207,21 @@ def gate(expected, actual, metric=None, max_drop=None, targets=None, groups=None
         return {"passed": same, "mode": "exact", "reason": "identical" if same else "prediction bits differ"}
     validate_drop(metric, max_drop)
     caps = tolerances(metric, max_drop, limits or {})
-    baseline = quality(metric, targets, expected, groups, prediction_space)
+    baseline = quality(metric, targets, expected, groups, prediction_space, allow_constant_targets=allow_constant_targets)
     before = additional_scores(metric, targets, expected, groups, prediction_space)
     try:
-        candidate = quality(metric, targets, actual, groups, prediction_space)
+        candidate = quality(metric, targets, actual, groups, prediction_space, allow_constant_targets=allow_constant_targets)
         after = additional_scores(metric, targets, actual, groups, prediction_space)
     except UndefinedScore as exc:
         return {"passed": False, "mode": metric, "baseline": baseline, "reason": str(exc)}
-    drops = [a - b for a, b in zip(baseline, candidate)]
+    drops = [a - b if a is not None else None for a, b in zip(baseline, candidate)]
     checks = {}
     for name, cap in caps.items():
         sign = 1 if name == "average_precision" else -1
         losses = [sign * (a - b) for a, b in zip(before[name], after[name])]
         checks[name] = {"baseline": before[name], "candidate": after[name], "degradation": losses,
                         "limit": cap, "passed": all(v <= cap for v in losses)}
-    return {"passed": all(drop <= max_drop for drop in drops) and all(v["passed"] for v in checks.values()),
+    return {"passed": all(drop is None or drop <= max_drop for drop in drops) and all(v["passed"] for v in checks.values()),
             "quality_checks": checks, "mode": metric, "baseline": baseline,
             "candidate": candidate, "drop": drops, "max_drop": max_drop}
 

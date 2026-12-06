@@ -9,7 +9,7 @@ python examples/spatial-resources/run.py --out ../spatial-demo
 
 第一条实验使用确定性生成的 1,048,576 条测量、1,024 个空间点和八个辅助通道。基线读入整张 Parquet 表。候选只读取参与计算的两列，每次处理 8192 行，逐点累加。相同的聚类代码使用每个点的坐标与聚合信号运行 seeded K-means。可用 `--rows` 改变测量数，最少 1024。
 
-每个候选先在八个固定种子上与参考比较。配置要求 ARI、NMI、8 近邻保真度和空间边界 F1 的联合单侧下界均为 1，Moran’s I 绝对差上界为 0。通过后运行器以进程树峰值 RSS 为主目标，观察耗时和物理读写字节。搜索使用三个性能种子，最终确认另取六个互异种子，每个种子轮流以 A0 或 A1 先运行。独立目录中的图、配置、种子预测与 Parquet 输入全部写入冻结清单。
+每个候选先在八个固定种子上与参考比较。配置要求 ARI、NMI、8 近邻保真度、空间边界 F1 和排名前 10% 的热点位置重叠度的联合单侧下界均为 1，全局和逐点局部 Moran’s I 绝对差上界均为 0。通过后运行器以进程树峰值 RSS 为主目标，观察耗时和物理读写字节。搜索使用三个性能种子，最终确认另取六个互异种子，每个种子轮流以 A0 或 A1 先运行。独立目录中的图、配置、种子预测与 Parquet 输入全部写入冻结清单。
 
 Linux 上可再次运行同一负载，请求内核在每次计时前回收输入文件的页缓存，以测量物理读取量。
 
@@ -37,3 +37,18 @@ python examples/spatial-resources/pbmc_check.py ../inputs/pbmc3k_raw.h5ad --out 
 ```
 
 第二条实验先验证输入的 SHA-256，然后在真实 PBMC3k 的 2700 个细胞上做总量归一化、log1p 和预先固定的 512 个基因选择。参考走 CSR，候选走 CSC。两者分别用八个配对种子做八维随机截断 SVD 和六类 K-means。配置预设 ARI、NMI 下界 0.90，15 近邻保真度下界 0.85。实测三项在 95% 联合置信度下的下界均为 1。输出目录中的 `result.json` 包含所有种子、阈值和数据指纹。结果衡量两种存储表示下的重复性，生物学细胞类型注释可另用独立标签评价。[Scanpy PBMC3k](https://scanpy.readthedocs.io/en/stable/api/generated/scanpy.datasets.pbmc3k.html)
+
+## 在两份人脑皮层切片上复核热点门禁
+
+`hotspot_check.py` 使用 spatialLIBD 公开的 DLPFC Visium 测试子集。上游保留了两份样本各 24 个点位的原始测量和空间标注。脚本固定输入 SHA-256，在各切片的图像坐标上建立对称三近邻图，用每个点的实测 UMI 总数作为信号，沿用原有的 BayesSpace 分区。八个种子独立抽稀计数，用于检查同一张切片上的技术波动。读取这个 RDS 示例需要额外安装 `rdata==1.1.0`。[数据准备代码](https://github.com/LieberInstitute/spatialLIBD/blob/58d042f3bd6647cf85ff5a1244f9b9dda0814558/tests/testthat/fixtures/prepare-app-fixture.R)
+
+```console
+curl -fL https://raw.githubusercontent.com/LieberInstitute/spatialLIBD/58d042f3bd6647cf85ff5a1244f9b9dda0814558/tests/testthat/fixtures/app-spatialDLPFC.rds -o app-spatialDLPFC.rds
+python examples/spatial-resources/hotspot_check.py app-spatialDLPFC.rds
+```
+
+仅调整行序时，两份切片的所有门禁均通过。把高信号与低信号反转，同时保持图、点位 ID 和分区，边界 F1 仍为 1，全局 Moran’s I 的误差上界小于 1.2 × 10⁻¹⁶，热点位置的 Jaccard 下界均降到 0。输出保留每份切片的独立结果。
+
+在人类切片测试中，交换第 10 和第 75 百分位附近的两个实测点仍保留高值集合，局部 Moran 门禁应拒绝；整体翻转信号仍由热点门禁发现。回执同时给出每张切片的有效点数和局部邻接数。
+
+运行 `python local_scale.py --sites 1000000 --anchors 4096` 可在百万点合成链上重放五个独立算法种子。脚本通过与命令行相同的比较器读取、校验和对齐两个输出目录，对最后一个种子还用链上的直接公式逐点核对。输出的耗时包含图和 NPZ 的验证及读取，不含生成输入或最后的独立公式核对。

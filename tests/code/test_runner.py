@@ -559,8 +559,8 @@ def task_checks(suite, base):
 		and 'A6 vs A0, paired: B better' in out, out[-400:])
 	as_json = json.loads(call([AUTOOPT, 'final', search, '--json']))
 	suite.check('final --json prints final.json and nothing else',
-		as_json['winner'] == 6 and as_json['paired']['verdict'] ==
-		'B better', as_json)
+		as_json['winner'] == 6 and as_json == record and record['attempt'] == 1
+		and record['paired']['alpha'] + record['threads']['alpha'] < record['family_alpha'], as_json)
 
 	call([AUTOOPT, 'new', search, '--id', '11', '--title', 'no cold',
 		'--category', 'MICRO'])
@@ -1372,9 +1372,9 @@ def measuring_scripts(suite, base):
 				probe, kind_a, kind_b)], expect=expect)
 
 	clear = json.loads(run('a', 'b', 'fast'))
-	suite.equal('a unanimous difference stops at 9 pairs, as B better',
+	suite.equal('a unanimous difference survives the 17 planned looks at 13 pairs',
 		(clear['pairs'], clear['verdict'], clear['stopped_by']),
-		(9, 'B better', 'sign test'))
+		(13, 'B better', 'sign test'))
 	lines = [line.split() for line in open(os.path.join(root, 'log-ab.txt'))
 		if line.startswith('pair ')]
 	firsts = [row[2] for row in lines[0::2]]

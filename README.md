@@ -21,6 +21,8 @@ For a shared project install, add `--project`. For the portable runner in Claude
 
 BioOpt includes multi-seed ARI/NMI, nearest-neighbor fidelity, Moran’s I and spatial boundary checks, plus streaming Parquet/Arrow and SpatialData Zarr comparisons. The portable runner can optimize peak RSS, per-process NVIDIA VRAM, read/write bytes or elapsed time and display feasible runtime–resource Pareto fronts. [Statistical gates](skills/bio-gates/references/stochastic.md) · [Resource objectives](skills/auto-optimize/references/runner.md) · [Reproducible spatial example](examples/spatial-resources/README.md)
 
+`bioopt prove edge-suite` exercises singleton variants, population-specific allele frequencies, minority clusters, local spatial changes and small perturbation groups. The same gates accept candidate outputs and can block delivery. Local Moran checks support a frozen sample of sites with full neighbourhoods. [Tracking cases and commands](skills/bio-gates/references/edge-suite.md)
+
 The `bioopt` command compares keyed expression tables, AnnData files and normalized VCF calls. It can prove each gate against planted mistakes and fetch checksum-pinned inputs, including Scanpy's raw PBMC3k. Install the companion skill with `auto-optimize install --client codex bio-gates` (or choose `antigravity` or `claude`). Native plugins include the skill.
 
 ```console
@@ -34,6 +36,8 @@ bioopt gate table fixtures/de-search.tsv result.tsv --key gene --numeric log2FC 
 The portable runner now reserves independent seeds for final confirmation and requires the paired effect to clear a predeclared significance threshold. AnnData, VCF and table comparisons support explicitly specified semantic checks. The review records a million-row spatial rerun, a bounded-memory AnnData comparison and corrections to earlier findings. [技术审阅与实测](docs/technical-review.md)
 
 ## Deep learning models
+
+For matched-control expression studies, `task: perturbation` selects checkpoints using per-condition delta Pearson and requires rank correlation, direction and magnitude to pass on validation and sealed test data. A declared simple-baseline gain applies in both absolute expression and response space. [Model study configuration](skills/model-optimize/references/studies.md)
 
 `bioopt model` creates group-disjoint train, validation and test folds, selects PyTorch MLPs across training seeds, and benchmarks inference batch sizes and FP32/BF16 on validation data. Final evaluation binds the held-out fold to one frozen checkpoint and inference policy. The prediction gate also accepts sample-keyed NumPy tensors from other models. Install the client skill with `auto-optimize install --client codex model-optimize`, substituting `antigravity` or `claude` for those clients.
 
@@ -67,22 +71,25 @@ reasonable relaxed gates. As a random note, I have found that Sonnet 5.5 is very
 good at this task and produced better outputs much faster than Opus 5.5 with xhigh
 thinking. This may depend on your setup, though. More will be coming soon!
 
-An interesting note about optimizing code speed via auto-optimize is that *overfitting
-is good!* Now, instead of having to produce a general-purpose implementation that
-works for everyone, regardless of compiler and hardware (including GPU type), you can
-fit the software to your specific device. As long as the outputs are identical,
-using a different set of CUDA kernels optimized for your specific GPU, or inlined
-functions that work with your specific compiler, is no problem.
+A device-specific change can reduce runtime while changing results on another input,
+compiler or device. BioOpt records the frozen workload and measured host. Portable
+searches can reserve named held-out checks for difficult inputs and replay them on
+two clean checkouts on the deployment machine. Search medians and workflow Pareto
+fronts describe the candidates measured. An independent paired confirmation supports
+a performance claim for the selected workload. [Portable runner](skills/auto-optimize/references/runner.md)
 
-You are free to use the outputs of this process however you would like, including
-for commercial use, without requirements for attribution. However, finding a way 
-to support our work, even in small ways such as shout-outs, is always appreciated 
-so we can continue to do this in the future.
+Explicit byte-exact mode compares emitted bytes per seed. Tolerant mode binds delivery to correctness receipts from the named deployment machines. Reviewers can export the measured decisions with `review-log`. [Independent verification procedure](docs/technical-review.md)
 
-Developed at the [Programmable Genomics Laboratory](https://programmable-genomics.github.io) @ UMass Chan Medical School.
+The biological gates, model response checks and workflow comparisons run directly
+from the CLI without an LLM account. For agent-driven searches, the portable runner
+can limit future trials using reported token counts. Workflow tuning can calculate
+the number of engine launches before execution. [Workflow preflight and budgets](skills/pipeline-optimize/references/workflows.md)
 
-Everything below this is Claude-generated and human-reviewed. It is verbose, but
-also comprehensive documentation of a non-trivial tool.
+Jacob Schreiber's upstream auto-optimize credits the Programmable Genomics Laboratory
+at UMass Chan Medical School. BioOpt is a downstream fork. The biological gate proofs
+and benchmark receipts described here are project-run checks. External validation
+and the datasets used for each claim are tracked in the technical review.
+[Upstream project](https://github.com/jmschrei/auto-optimize) · [BioOpt technical review](docs/technical-review.md)
 
 ## Requirements for the Claude Code Linux workflow
 
@@ -491,14 +498,14 @@ open:
 | the bug report | one issue for the bugs that suite found, each with a reproduction the skill reran on your code |
 
 A document-writer subagent drafts the chosen documents from what the search recorded:
-every number in them comes from the search's own measurements. They name no
-tool, and say nothing about checks the search did not run. You review all of
+each reported measurement comes from the run. Each PR and issue carries a visible
+BioOpt AI-assistance disclosure. You review all of
 them together (`ship.py rehearse` renders them and previews every push), and
 `ship.py post` posts them only after you approve that exact batch: the bug
 report first, then the unit-test PR, then the optimization PR, each holding
 the numbers of the ones before it. A repository you cannot push to is reached
 from your fork. With the same questions you choose whether the branches it
-pushes start with `auto-optimize/`; the documents themselves name no tool.
+pushes start with `auto-optimize/`.
 
 **Or not now.** The change stays in the search; ask later, or take it by hand
 from `<work>/finish/archive/` (`idea.patch` and the winner's files) after

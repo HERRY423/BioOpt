@@ -69,3 +69,40 @@ bioopt model compare baseline.npz candidate.npz --targets labels.npz --metric pe
 用 `numpy.savez` 写入一维字符串数组 `ids` 和以样本为首轴的有限数值张量 `values`。命名的末轴可附 `outputs`。独立标签文件使用相同约定，按组计分时再提供每行的 `groups`。读取时禁用 pickle。比较器按 ID 对齐，重复 ID、缺失样本、输出名和顺序变化均会阻止通过。严格门禁检查任意阶张量的形状、dtype 和数值位模式。统计门禁支持形状 `(N,)` 和 `(N,K)`，每个输出都必须满足允许下降值。AUROC 对同分预测取平均秩，average precision 按相同分数的整组阈值计算。外部二分类模型如已导出概率，应传 `--prediction-space probability`。Brier 和 ECE 描述整体概率误差与校准，特定生物亚群的质量需要该亚群自己的验证数据。
 
 自有 PyTorch、JAX 或其他模型可以在冻结驱动中导出这些数组，并把 `compare` 的退出码传给便携运行器的 `gate` 或 Linux 运行器的 `checks.compare`。退出码 0 为通过，1 为输出差异，2 为数据、依赖或执行错误。耗时测量和训练调参使用开发划分，同一个实验的封存测试留到最终确认。
+
+
+## Matched-control expression changes
+
+Use independently observed targets and matched controls in the same expression units as both predictions. Each NPZ holds a sample-by-gene `values` matrix and unique string `ids` and `outputs` naming both axes. The target NPZ additionally holds `groups` naming each sample's condition. A control row is the matched control for that target sample ID. The comparator aligns both axes by name.
+
+```console
+bioopt model response original.npz candidate.npz --targets observations.npz --controls matched.npz --panel panel.json
+```
+
+Freeze the responsive genes and the three thresholds using independent evidence before evaluating candidates. An example panel is `{"genes":["g1","g2","g3"],"min_delta_pearson":0.9,"max_delta_rmse":0.25,"min_direction_agreement":0.9}`. Each condition contributes its own mean expression change from matched controls. Both predictions must meet every threshold in every condition. The direction score covers genes with a nonzero observed change. A flat prediction fails correlation, and a flat observed panel makes the requested statistic undefined. The receipt includes both predictions' scores, sample counts and the digests of the targets, controls and panel. This check measures panel-level mean responses within the supplied conditions.
+
+### 扰动响应研究
+
+对有匹配对照的表达预测，在研究配置中声明 `"task": "perturbation"`。观测列、对照列和条件列随样本进入同一分组切分，验证和封存测试分别使用本折的对照。下面是并入常规模型配置的字段。
+
+```json
+{
+  "task": "perturbation",
+  "target": ["g1", "g2", "g3", "background"],
+  "response": {
+    "condition": "arm",
+    "controls": {"g1": "ctrl_g1", "g2": "ctrl_g2", "g3": "ctrl_g3"},
+    "panel": {
+      "genes": ["g1", "g2", "g3"],
+      "min_delta_pearson": 0.9,
+      "min_delta_spearman": 0.9,
+      "max_delta_rmse": 0.25,
+      "min_direction_agreement": 0.9
+    }
+  }
+}
+```
+
+每个条件单独扣除匹配对照，在预注册基因上检验变化的相关、秩相关、原始单位误差及方向。相等值使用平均秩。按组计分时，在每个条件内先平均供体的重复观测，再给各供体相同权重。阈值适用于每个条件。选优用通过全部检查的各条件 delta Pearson 均值，同一候选跨训练种子再取中位数。FP32 参考、每个可交付推理档位和一次性测试都要过门禁。对观察值恒定的背景基因，逐基因 Pearson 在回执中记为 null，容差比较仍逐输出核对 RMSE。
+
+启用 `baseline_min_gain` 时，还须预设 `response.min_delta_gain`。均值和线性预测器只用训练折拟合。模型须在各输出的全局 RMSE 和各条件的 delta Pearson 上都胜过这两条基线。零门槛也要求严格改善。常量预测导致某条基线的 delta Pearson 无定义时，增益无法证实。独立的 `bioopt model response` 命令也接受 `min_delta_spearman`。已有普通回归研究仍可用原有配置；仅有连续结局而没有匹配对照的资料无法识别扰动响应。

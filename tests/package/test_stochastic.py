@@ -13,7 +13,11 @@ def test_proof_and_undefined_interval(tmp_path, capsys):
     assert main(["prove", "stochastic"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert all(c["passed"] for c in result["positive_control"].values())
-    assert len(result["detected"]) == 5 and not any(c["passed"] for c in result["detected"].values())
+    assert len(result["detected"]) == 7 and not any(c["passed"] for c in result["detected"].values())
+    assert not result["local_fault"]["local_moran"]["passed"] and result["local_fault"]["hotspot"]["passed"]
+    reversed_signal = result["reversed_signal"]
+    assert reversed_signal["moran"]["passed"] and reversed_signal["boundary"]["passed"]
+    assert not reversed_signal["hotspot"]["passed"] and reversed_signal["hotspot"]["bound"] == 0
     spec = tmp_path / "config.json"
     for seeds in ([1, 1, 2], [1, 2, 3]):
         spec.write_text(json.dumps({"seeds": seeds, "metrics": {"ari": {"min": 0.8}}}))
@@ -71,3 +75,11 @@ def test_spatial_alignment_weights_and_degenerate_signal(tmp_path):
     np.savez(path, ids=list("abc"), edges=[[0, 2], [2, 0]])
     with pytest.raises(ValueError, match="duplicate"):
         stochastic.read_graph(path)
+
+
+def test_hotspot_cutoff_ties_use_all_observation_ids():
+    signal = np.array([0, 1, 2, 2, 3])
+    moved = np.array([2, 1, 0, 2, 3])
+    assert stochastic.hotspot_overlap(signal, moved, .4) == .5
+    with pytest.raises(ValueError, match="no localized hotspot"):
+        stochastic.hotspot_overlap(signal, np.ones(5), .4)

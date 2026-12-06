@@ -23,7 +23,7 @@ it.
 |---|---|
 | a fresh process per timing, alternating which side runs first | the side run first in a pair is slower, so a fixed order hands the second a win |
 | a compiler cache per side, warmed before the first pair | no pair times a compile, and neither side loads the other's code |
-| stops on an exact sign test, checked after every pair from `--min-pairs` | a unanimous result stops at 9 pairs and a close call runs to `--max-pairs`. Looking after every pair raises the false-positive rate above `--alpha`: 1.2% at the defaults, under no real difference (`paired.py --help` gives the simulation) |
+| checks the exact sign test at each planned look | raw p is multiplied by the number of planned looks and capped at one. The standalone defaults give 17 looks and a unanimous result stops at 13 pairs. The JSON records both p-values and the threshold. |
 | aborts on a non-zero exit | the probe exits non-zero when its output differs from the reference, so a wrong variant is never timed as a fast one |
 
 The probe (`checks/time_one.py`) imports the package from `{src}`, asserts
@@ -206,3 +206,14 @@ count downstream of it cannot fail either.
 Show every verification failing once: corrupt the checker's input on
 purpose (a skip mask, say), or run an unrelated branch as a negative control
 to prove a table of assembly-instruction counts can differ.
+
+
+Search iterations screen ideas using the measured noise band. For final timing, the
+classic runner allocates the j-th attempt 0.005 / (j × (j + 1)) and splits that
+allocation between thread settings when a second setting is configured. This
+controls the family error across these final attempts under independent fair
+paired signs under the null. Interruptions consume the reserved allocation.
+Repeating a completed comparison of the same revisions and probe reuses its receipt.
+The wall-time cap on each comparison includes warm-ups and every measured run.
+
+The final Markdown and JSON report the number of candidate iterations, the illustrative family error if all were independent unadjusted tests, and the budget allocated across reserved final attempts. The illustration uses the classic timing family's nominal 0.005. Retention during exploration is a median/noise decision. Applying a post hoc BH procedure to these retention decisions would require p-values they do not produce. The fresh final comparison supplies the inferential performance evidence.

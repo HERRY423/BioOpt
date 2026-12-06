@@ -905,11 +905,9 @@ def brief(args):
 			'skeleton, and render it with a title.'.format(REFERENCES[
 			'optimization'], folder(work, 'optimization'))]
 
-	lines += ['', 'Rules: every number comes from a table, so prose writes a '
-		'token where it needs one; no document names the tool, the lab, or the '
-		'search\'s own words (winner, baseline, iteration labels, local '
-		'paths), or says how it was written (no "Generated with" line); the '
-		'diffs decide what a change does. Then run `python3 '
+	lines += ['', 'Use the table tokens for measured numbers and describe changes from '
+		'their diffs. Use public branch and workload names. The renderers append '
+		'the BioOpt AI-assistance disclosure to each document. Then run `python3 '
 		'$AO/ship.py rehearse $WORK` and fix every problem it lists until it '
 		'exits 0. Report each title, the rehearsal\'s digest, and anything you '
 		'could not settle.']

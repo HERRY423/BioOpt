@@ -17,7 +17,7 @@ def markdown(study, result, manifest):
              f"训练、验证和测试分别含 {len(folds['train']['groups'])}、{len(folds['validation']['groups'])}、"
              f"{len(folds['test']['groups'])} 个独立分组。分组列为 {cell(manifest['group'])}。",
              "", "## 验证集模型选择", "",
-             f"评价指标为 {study['metric'].upper()}，计分单位为 {study['spec']['unit']}。"
+             f"评价指标为 {study.get('selection_metric', study['metric']).upper()}，计分单位为 {study['spec']['unit']}。"
              "按各训练种子的验证分数中位数选择模型，同分时采用配置中排在前面的候选。",
              "", "| 候选 | 各训练种子的最佳验证分数 | 中位数 |", "| --- | --- | --- |"]
     for trial in study["trials"]:
@@ -63,6 +63,18 @@ def markdown(study, result, manifest):
                      f"线性基线 {baseline['linear']}，候选 {baseline['candidate']}。")
     if result["status"] != "pass":
         lines.append(cell(result.get("detail") or result.get("gate", {}).get("reason") or result.get("gate")))
+    if result.get("response"):
+        rows = result["response"]["selected"]["conditions"]
+        lines += ["", "## 选中推理配置的匹配对照响应", "",
+                  "| 条件 | 样本数 | Delta Pearson | Delta Spearman | Delta RMSE | 方向一致率 | 判定 |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+        for name, row in rows.items():
+            lines.append(f"| {cell(name)} | {row['samples']} | {number(row['delta_pearson'])} | "
+                         f"{number(row['delta_spearman'])} | {number(row['delta_rmse'])} | "
+                         f"{number(row['direction_agreement'])} | {'通过' if row['passed'] else '未通过'} |")
+        for name, row in rows.items():
+            for kind, evidence in row.get("baseline_comparisons", {}).items():
+                lines.append(f"- {cell(name)} 相对 {kind} 简单基线的 Delta Pearson 增益为 {number(evidence['gain'])}。")
     lines.extend(["", f"划分时输入表的 SHA-256 为 `{manifest['source_sha256']}`。",
                   f"权重 SHA-256 为 `{study['weights_sha256']}`。",
                   "", "[训练与计时记录](study.json) · [最终评估回执](final.json) · [冻结权重和预处理参数](weights.npz)", ""])

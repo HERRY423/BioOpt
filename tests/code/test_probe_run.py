@@ -98,6 +98,12 @@ def main():
 	suite.check('`end`\'s paired timing past after.pair_cap_hours is `over '
 		'cap`, with its price as the summary', slow_pair['verdict'] == 'over '
 		'cap' and 'priced' in slow_pair['summary'], slow_pair)
+	# Cheap warm-ups pass the price check, then the measured child outlasts the whole budget.
+	budget_marker = os.path.join(base, 'warm-cap')
+	done = paired('if [ -e {0}.{{side}} ]; then sleep 5; fi; touch '
+		'{0}.{{side}}; echo 1'.format(budget_marker), '--cap-hours', '0.0005', '--run-timeout', '10')
+	suite.check('the total wall budget bounds a measured child after affordable warm-ups',
+		done.returncode == 3 and 'over the cap' in done.stderr, done.stderr)
 	marker = os.path.join(base, 'ran-once')
 	start = time.time()
 	done = paired('if [ -e {0}.{{side}} ]; then sleep 30; fi; touch '

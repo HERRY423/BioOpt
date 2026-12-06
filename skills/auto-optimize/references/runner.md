@@ -52,10 +52,12 @@ The last benchmark stdout line is UTF-8 JSON. It contains a finite number for th
 | observe | Additional numeric JSON fields recorded for each run, for example peak_mb and cold_seconds |
 | checks | Names mapped to argument arrays for tests and independent checks, executed before measurement |
 | gate_each_seed | Runs the primary gate against each search seed and each final confirmation seed |
-| confirmation_seeds | Distinct integers reserved for confirmation, disjoint from search seeds. By default the runner deterministically derives twice as many distinct confirmation seeds as search seeds. |
+| confirmation_seeds | Distinct integers reserved for confirmation, disjoint from search seeds. At initialization the default samples and freezes twice as many distinct confirmation seeds as search seeds. |
 | confirmation_alpha | Predeclared two-sided significance level, default 0.05. |
 | profile | Argv to capture profiling output on A0 and the retained candidate |
 | heldout | Separate benchmark argv compared only at finish, with its own results in state.json |
+| heldout_checks | Named correctness commands on the baseline and selected commit at finish. For example, freeze cases for a rare variant class, a low-complexity region, a small cohort and an independently collected platform. Include each driver and input in `files`. Every declared case must pass on both revisions for delivery. |
+| max_reported_tokens | Bound on recorded input plus output tokens before starting another trial. Cached input is already included in input. With this limit enabled, supply complete usage records. In-flight and unreported provider usage require separate billing controls. |
 | heldout_gate | Optional correctness argv for the held-out input. With `heldout` configured, both A0 and the winner must pass this gate before the held-out measurements. Defaults to `gate`. |
 | launcher | Argv prefix for each main and held-out benchmark, for example a cluster allocator executable with its required argument separator |
 | monitor_gpu | Capture NVIDIA utilization and memory before measurement; requires nvidia-smi |
@@ -82,7 +84,15 @@ ao --run "$run" prune
 
 The dashboard exports a static HTML file or serves changing state on localhost while the command is running. Stop the server with Ctrl+C. Send recipients an export only after checking that intended trial notes and source diffs are shareable. Record exact observed usage with tokens --record <phase> and optional --model, --input, --cached-input and --output. Import exact counts from a Codex CLI JSON event log with tokens --record <phase> --from-jsonl <file> (from codex exec --json). Only completed-turn usage and a deduplication hash are retained. Other clients can record the counts they expose with --record. Unavailable counts stay unknown. A reopened search archives previous final evidence. Prune is a preview unless --yes is supplied. Clean rejected worktrees are recoverable via their recorded commits.
 
-The trial noise band is 1.4826 times the parent's median absolute deviation times `noise_multiplier`. Final confirmation measures one A0 and one candidate per new seed, alternating execution order. It requires a favorable median paired gain meeting `min_gain_pct`, a corresponding improvement in the side medians, and an exact two-sided sign-test p-value at or below `confirmation_alpha`. Ties contribute no vote. At the default 0.05 level, six non-tied seeds all favoring the candidate give p = 0.03125. If only the baseline violates a resource limit, confirmation can instead establish restoration of feasibility across seeds. A configured held-out workload must pass separately for shipment.
+The trial noise band is 1.4826 times the parent's median absolute deviation times `noise_multiplier`. Selection is exploratory. A finished selection receives one independent fixed-schedule two-sided sign test by seed. For a feasible search baseline the endpoint is objective improvement, with a favorable median satisfying the minimum gain. When the measured search baseline exceeds a resource limit, the endpoint is restoration of feasibility. The selected candidate must meet the resource limits on every measured run. A configured held-out benchmark must also confirm. This controls a single run's final decision under independent paired signs. Shared samples, tuning on final seeds, or selecting a success across multiple searches require a separate study design.
+
+The runner reserves the schedule before measuring. Reopening permits further exploration. Finishing the same revisions and decision rule reuses the recorded evidence, including a failed verdict. After a changed selection or interrupted confirmation, the runner can close with an exploratory candidate patch. For a new confirmatory study, freeze fresh independent cases and seeds before seeing their results.
+
+On the target deployment, place the finished `state.json` from a new-format run, its config and frozen inputs, and two clean checkouts at the recorded commits. If the selected commit exists only in the run, use `git -C run/A1 bundle create code.bundle HEAD` with the actual selected iteration. The bundle contains both revisions for clean checkout on the target. The verification command checks the contract SHA-256, replays the correctness commands on both revisions and writes their outcomes and observed host details to a new directory. The receipt covers the host on which the command runs. Retain it with the search report.
+
+```console
+ao --run imported-run verify-deployment --config spec/config.json --baseline-tree original --candidate-tree selected --out deployment-check
+```
 
 Reports and delivery recheck the raw receipt. Repeated observations of the same seed count once, after taking their median. An older receipt lacking a recorded independent confirmation schedule needs fresh confirmation before shipping. Distinct seeds measure run-to-run variability under the frozen workload. Claims about new cohorts, hardware or a winner selected after viewing prior confirmation results need new held-out evidence. `report --lang en` and `report --lang zh` write Markdown beside the static dashboard. Raw runs, logs and patches remain in the experiment directory.
 
@@ -141,3 +151,30 @@ python autoopt.py --run RUN dashboard
 `pareto` 返回所有通过正确性门禁的候选中位数、超限原因和可行前沿。A 支配 B 的条件是每个成本都不高于 B，且至少一项更低。并列点同时保留。Dashboard 可切换耗时对 RSS、VRAM、读量和写量的二维前沿。CLI 另外返回所有采集维度联合的前沿。每个前沿点都可作为新试验的父提交，交付仍按配置的主目标和配对确认决定。历史记录缺少某项测量时不作零值填充。
 
 经典 Linux 运行器可在基准驱动中执行 `bioopt measure --objective peak_rss_bytes --collect wall_seconds peak_rss_bytes read_bytes -- python analysis.py`，将成功时输出的 JSON 存为该 run 的 `metrics.json`。配置同名 objective，并将其余成本列为 observers 或按需要设置 gates。结果校验可由 `checks.compare` 执行。经典 Dashboard 会从这些命名的成本中绘制耗时与资源的前沿。
+
+### Byte-exact and tolerance-based deployment contracts
+
+Freeze one of the following optional `equivalence` objects in the original config. Existing runs use their original correctness commands and recorded scope.
+
+```json
+{"equivalence":{"mode":"exact","outputs":{"counts":["{python}","{spec}/emit_counts.py","{tree}","{seed}"]}}}
+```
+
+The frozen emitter writes canonical output bytes to stdout. Use stderr for diagnostics. Register the emitter and its inputs in `files`. Every search seed must match A0 byte for byte. The runner compares both revisions again on each reserved confirmation seed. If the config declares a distinct held-out benchmark, also declare equivalence.heldout_outputs with named emitters for those inputs. Held-out emitters first run during final confirmation. A mismatch rejects the candidate even when its other checks pass. The receipt records SHA-256 per output and seed. The comparison is specific to the measured host and registered outputs.
+
+```json
+{"equivalence":{"mode":"tolerant","targets":["deployment-linux"]}}
+```
+
+Put numerical tolerances in the frozen `gate`, `checks` and applicable held-out drivers. Search and paired timing must use the benchmark host. A passing final timing yields a candidate patch while deployment receipts are outstanding. On each named target, copy the run's state.json and frozen workload, and provide clean checkouts at both recorded commit IDs. Run the following commands on the target and then the search host, respectively.
+
+```sh
+python autoopt.py --run copied-run verify-deployment --target deployment-linux --config frozen/config.json --baseline-tree base --candidate-tree candidate --out verification
+python autoopt.py --run original-run accept-verification --receipt verification/verification.json
+```
+
+The target executes the declared scientific checks, including named held-out cases. Import checks the run identifier, workload digest, commit pair, check names, seed schedule, outcomes and distinct machine fingerprint. Linux machine-id, Windows MachineGuid or macOS platform UUID is hashed with the contract digest. A cloned OS identifier cannot establish an independent deployment. Receipts rely on a trusted operator or CI artifact channel. They attest to correctness on that machine; performance on the target requires separate timing. Reopening archives the receipts with the previous selection.
+
+The English and Chinese reports distinguish exploratory iteration count from reserved confirmation. The hypothetical independent unadjusted family error is `1 − (1 − α)^n`. At 20 independent attempts with α = 0.05 it is 64.15%. Exploratory retention uses median gain and a noise band. The portable confirmation instead spends its single predeclared α on a fresh schedule. A reported bound assumes independent fair signs under the null. Legacy evidence without an identifiable reservation has no recorded allocation.
+
+For an optional review attachment, redirect `python autoopt.py --run RUN review-log` to a JSON file. The record includes commit lineage, measured values, quantitative decisions, formal paired observations, held-out case outcomes and required deployments. It omits free-text notes, raw output and local paths. Portable PR and issue drafts include an expanded disclosure by default. `--compact-disclosure` keeps a one-line provenance footer.

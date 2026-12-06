@@ -13,7 +13,8 @@ from pathlib import Path
 from threading import Timer
 from autoopt_resources import pareto
 from autoopt_files import atomic_write
-from autoopt_control import delivery_confirmed, reviewed_record
+from autoopt_equivalence import pending
+from autoopt_control import delivery_confirmed, evidence_scope, reviewed_record, statistical_summary
 
 A_ID = re.compile(r"A[0-9]+\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
@@ -26,6 +27,7 @@ DEFAULT_FIELDS = ("id", "parent", "category", "title", "status", "median", "vs_b
 
 
 def register(sub):
+    sub.add_parser("review-log", help="export measured decisions and frozen evidence as JSON")
     sub.add_parser("pareto", help="Show resource medians, limits and nondominated iterations as JSON")
     table = sub.add_parser("table", help="List and filter optimization iterations")
     table.add_argument("--status", action="append", help="Filter by ok, error, discarded, active or pending")
@@ -342,6 +344,7 @@ def final_markdown(run, state, rows, settings):
         artifacts.append("[Winner patch](../winner.patch)")
     if (run / "candidate.patch").is_file() and not delivery_confirmed(state):
         artifacts.append("[Candidate patch](../candidate.patch)")
+    lines.extend(["", "## Evidence and scope", "", *("- " + line for line in evidence_scope(state))])
     lines.extend(["", "## Artifacts", "", *("- " + link for link in artifacts), ""])
     return "\n".join(lines)
 
@@ -360,9 +363,9 @@ def markdown_pair(paired):
         lines.append(f"- Pairs favoring selection **{md(paired['pairs_favoring_winner'])} / {paired.get('independent_seeds', len(rows))}**")
     if paired.get("p_value") is not None:
         lines.append(f"- Paired sign-test p-value **{md(paired['p_value'])}**")
-    if "alpha" in paired:
+    if "alpha" in paired and "independent_seeds" in paired:
         lines.append(f"- Independent seeds **{paired['independent_seeds']}**, two-sided alpha **{paired['alpha']}**")
-    if paired.get("basis") == "feasibility":
+    if paired.get("basis") == "feasibility" and "feasibility_p_value" in paired:
         lines.append(f"- Feasibility sign-test p-value **{md(paired['feasibility_p_value'])}**")
     if paired.get("error"):
         lines.append(f"- Error {md(paired['error'])}")
@@ -441,6 +444,8 @@ def dashboard_data(run, state, *, embed_diffs):
         "path": [row["id"] for row in lineage(rows, winner)],
         "paired": reviewed_record(state.get("paired"), settings),
         "heldout": reviewed_record(state.get("heldout"), settings),
+        "statistical_design": statistical_summary(state),
+        "evidence": [fact.replace("`", "") for fact in evidence_scope(state)] if state.get("finished") else [],
         "hardware": state.get("hardware", []),
         "ideas": state.get("ideas", []),
         "notes": [item for item in state.get("notes", []) if not item.get("id")],
@@ -477,6 +482,30 @@ def chinese_report(run, state, rows, settings):
             lines += ["", "配对资源观测", "", *markdown_records(result["observed"])]
         if result.get("error"):
             lines.append(md(result["error"]))
+    lines += ["", "## 验证范围", "", f"BioOpt 在 AI 辅助优化流程中生成本记录。搜索评估了 {len(state.get('trials', []))} 个候选。",
+              "目标部署环境的正确性可通过 verify-deployment 单独复核。"]
+    stats = statistical_summary(state)
+    lines.append(f"假设每个候选都独立做一次未经校正的检验，α = {stats['nominal_alpha']:g} 时，至少一次误报的理论概率为 "
+                 f"{stats['hypothetical_independent_uncorrected_fwer']:.2%}。实际候选筛选使用中位数与噪声带。")
+    if stats["allocated_fwer_upper_bound"] is not None:
+        lines.append(f"在独立公平配对符号的假设下，本次正式确认的家族误报率上界为 {stats['allocated_fwer_upper_bound']:.2%}。")
+    rule = settings.get("equivalence", {})
+    if rule.get("mode") == "tolerant":
+        lines.append("容差模式要求的目标环境为 " + "、".join(rule["targets"]) + "。待验证环境为 "
+                     + ("、".join(pending(state)) or "无") + "。")
+    elif rule.get("mode") == "exact":
+        lines.append("本机逐字节检查的输出为 " + "、".join(rule["outputs"]) + "。")
+    if state.get("finished") and winner != "A0":
+        lines.append("交付判定为" + ("当前工作负载已确认。" if delivery_confirmed(state) else "探索性候选。"))
+    if state.get("contract_sha256"):
+        lines.append(f"冻结工作负载的 SHA-256 为 `{state['contract_sha256']}`。")
+    if state.get("confirmation", {}).get("status") == "spent":
+        lines.append("本次搜索的独立确认机会已用完，当前候选只有探索性证据。")
+    if not state.get("heldout"):
+        lines.append("本次没有留出数据上的配对计时结果。")
+    for name in settings.get("heldout_checks", []):
+        case = state.get("heldout_checks", {}).get(name, {})
+        lines.append(f"- 留出案例 `{name}`，基线 {case.get('baseline', '未记录')}，候选 {case.get('winner', '未记录')}。")
     lines += ["", "## 迭代记录", "", render_table(rows, DEFAULT_FIELDS, markdown=True)]
     archive = pareto(rows, settings)
     if archive:
@@ -571,8 +600,45 @@ def print_text(value):
         print(str(value).encode(encoding, errors="backslashreplace").decode(encoding))
 
 
+def review_log(state):
+    """Export quantitative decisions without free-text ideas, notes, paths or raw gate output."""
+    decisions = []
+    for trial in state.get("trials", []):
+        if trial.get("error"):
+            outcome = "measurement or correctness check failed"
+        elif "discard_reason" in trial:
+            outcome = "discarded before scoring"
+        elif trial.get("violations"):
+            outcome = "resource limit exceeded"
+        else:
+            outcome = "retained" if trial["kept"] else "gain criterion unmet"
+        fields = ("id", "parent", "commit", "compared_to", "values", "median", "gain", "noise_band", "minimum_gain")
+        decisions.append({**{k: trial[k] for k in fields if k in trial}, "decision": outcome})
+    settings = state.get("settings", {})
+    confirmations = {}
+    for name in ("paired", "heldout"):
+        if state.get(name):
+            measured = reviewed_record(state[name], settings)
+            confirmations[name] = {k: measured[k] for k in ("confirmed", "basis", "p_value", "feasibility_p_value", "alpha")
+                                   if k in measured}
+    return {"disclosure": "BioOpt generated this record for an AI-assisted optimization workflow.",
+            "contract_sha256": state.get("contract_sha256"), "metric": settings.get("metric"),
+            "direction": settings.get("direction"), "baseline": {k: state["baseline"].get(k) for k in ("id", "commit", "values")},
+            "decisions": decisions, "winner": state["winner"], "finished": state.get("finished", False),
+            "delivery_confirmed": bool(state.get("finished") and delivery_confirmed(state)),
+            "statistical_design": statistical_summary(state),
+            "reservation_status": (state.get("confirmation") or {}).get("status"), "confirmations": confirmations,
+            "confirmation_seeds": settings.get("confirmation_seeds"),
+            "paired": (state.get("paired") or {}).get("runs", []), "heldout": (state.get("heldout") or {}).get("runs", []),
+            "heldout_checks": state.get("heldout_checks", {}),
+            "equivalence": settings.get("equivalence"), "pending_targets": pending(state)}
+
+
 def handle(args, run, state):
     action = args.action
+    if action == "review-log":
+        print_text(json.dumps(review_log(state), indent=2, ensure_ascii=True))
+        return
     if action == "pareto":
         print(json.dumps(pareto(iteration_rows(state), settings_for(state)), indent=2))
         return
@@ -700,6 +766,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     </div>
     <div class="table-wrap" id="table"></div>
   </section>
+  <section id="evidence" hidden></section>
   <section id="paired" hidden></section>
   <section id="heldout" hidden></section>
   <section id="hardware" hidden></section>
@@ -1073,7 +1140,7 @@ function extraPanels() {
   pairedPanel("heldout", "Held-out validation", data.heldout);
   hardwarePanel(data.hardware);
   for (const [key, title] of Object.entries({
-    ideas: "Ideas", notes: "Run notes", changes: "Run changes", usage: "Recorded agent usage",
+    evidence: "Evidence and scope", ideas: "Ideas", notes: "Run notes", changes: "Run changes", usage: "Recorded agent usage",
   })) {
     const panel = byId(key);
     const values = data[key];
